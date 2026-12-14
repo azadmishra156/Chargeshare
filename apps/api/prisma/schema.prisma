@@ -1,0 +1,371 @@
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  DRIVER
+  HOST
+  ADMIN
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum ChargerAccess {
+  PRIVATE
+  SEMI_PRIVATE
+}
+
+enum ChargerStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  SUSPENDED
+}
+
+enum ChargerPowerType {
+  AC
+  DC
+  AC_DC
+}
+
+enum ConnectorType {
+  TYPE_2_AC
+  CCS_2
+  CHADEMO
+  GB_T_AC
+  GB_T_DC
+  OTHER
+}
+
+enum ReservationStatus {
+  PENDING_PAYMENT
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  EXPIRED
+  DISPUTED
+}
+
+enum PaymentStatus {
+  CREATED
+  AUTHORIZED
+  CAPTURED
+  REFUNDED
+  FAILED
+}
+
+enum EmergencyRequestStatus {
+  PENDING
+  ACCEPTED
+  CANCELLED
+  EXPIRED
+  NO_CANDIDATES
+}
+
+enum EmergencyCandidateStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
+enum NotificationDeliveryStatus {
+  PENDING
+  ATTEMPTED
+  DELIVERED
+  FAILED
+}
+
+enum EmergencyOutboxEventStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+}
+
+model User {
+  id                 String             @id @default(uuid()) @db.Uuid
+  phone              String             @unique @db.VarChar(20)
+  email              String?            @unique @db.VarChar(320)
+  displayName        String?            @db.VarChar(120)
+  passwordHash       String             @db.Text
+  roles              UserRole[]         @default([DRIVER])
+  verificationStatus VerificationStatus @default(PENDING)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  chargers           Charger[]          @relation("HostChargers")
+  reservations       Reservation[]      @relation("DriverReservations")
+  paymentRecords     Payment[]          @relation("DriverPayments")
+  authSessions       AuthSession[]
+  vehicles           Vehicle[]
+  hostProfile        HostProfile?
+  hostProperties     HostProperty[]
+  emergencyRequests  EmergencyRequest[] @relation("EmergencyDriverRequests")
+
+  @@index([verificationStatus])
+}
+
+model HostProfile {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @unique @db.Uuid
+  displayName String?   @db.VarChar(160)
+  description String?   @db.Text
+  verification VerificationStatus @default(PENDING)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  documents   HostVerificationDocument[]
+}
+
+model HostVerificationDocument {
+  id          String    @id @default(uuid()) @db.Uuid
+  profileId   String    @db.Uuid
+  storageKey  String    @unique @db.VarChar(512)
+  contentType String   @db.VarChar(120)
+  byteSize    Int
+  sha256      String    @db.Char(64)
+  status      VerificationStatus @default(PENDING)
+  createdAt   DateTime  @default(now())
+  profile     HostProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([profileId, status])
+}
+
+model HostProperty {
+  id              String    @id @default(uuid()) @db.Uuid
+  hostId          String    @db.Uuid
+  name            String    @db.VarChar(160)
+  description     String?   @db.Text
+  accessNotes     String?   @db.Text
+  parkingCapacity Int       @default(1)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  host            User      @relation(fields: [hostId], references: [id], onDelete: Cascade)
+  chargers        Charger[]
+
+  @@index([hostId, createdAt])
+}
+
+model Vehicle {
+  id                  String          @id @default(uuid()) @db.Uuid
+  ownerId             String          @db.Uuid
+  brand               String          @db.VarChar(80)
+  model               String          @db.VarChar(80)
+  variant             String?         @db.VarChar(80)
+  manufacturingYear   Int
+  batteryCapacityKwh  Decimal         @db.Decimal(6, 2)
+  connectorTypes      ConnectorType[]
+  acChargingLimitKw   Decimal         @db.Decimal(6, 2)
+  dcChargingSupported Boolean         @default(false)
+  dcChargingLimitKw   Decimal?        @db.Decimal(6, 2)
+  isDefault           Boolean         @default(false)
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+  owner               User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  emergencyRequests   EmergencyRequest[]
+
+  @@index([ownerId, createdAt])
+}
+
+model AuthSession {
+  id                  String    @id @default(uuid()) @db.Uuid
+  userId              String    @db.Uuid
+  familyId            String    @db.Uuid
+  refreshTokenHash    String    @db.Text
+  expiresAt           DateTime
+  revokedAt           DateTime?
+  replacedBySessionId String?   @db.Uuid
+  createdAt           DateTime  @default(now())
+  lastUsedAt          DateTime?
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([familyId])
+  @@index([expiresAt])
+}
+
+model Charger {
+  id                       String          @id @default(uuid()) @db.Uuid
+  hostId                   String          @db.Uuid
+  propertyId               String?         @db.Uuid
+  title                    String          @db.VarChar(160)
+  description              String?         @db.Text
+  addressLine1             String          @db.VarChar(200)
+  addressLine2             String?         @db.VarChar(200)
+  locality                 String          @db.VarChar(120)
+  city                     String          @db.VarChar(120)
+  state                    String          @db.VarChar(120)
+  postalCode               String          @db.VarChar(12)
+  countryCode              String          @default("IN") @db.Char(2)
+  latitude                 Decimal         @db.Decimal(9, 6)
+  longitude                Decimal         @db.Decimal(9, 6)
+  location                 Unsupported("geometry")?
+  access                   ChargerAccess   @default(PRIVATE)
+  powerType                ChargerPowerType @default(AC)
+  status                   ChargerStatus   @default(DRAFT)
+  verification             VerificationStatus @default(PENDING)
+  availabilityConfirmedAt  DateTime?
+  pricePerKwhPaise         Int
+  parkingFeePaise          Int             @default(0)
+  parkingCapacity          Int             @default(1)
+  vehicleAccessInfo        String?         @db.Text
+  emergencyEnabled         Boolean         @default(false)
+  createdAt                DateTime        @default(now())
+  updatedAt                DateTime        @updatedAt
+  host                     User            @relation("HostChargers", fields: [hostId], references: [id], onDelete: Restrict)
+  property                 HostProperty?   @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  connectors               ChargerConnector[]
+  reservations             Reservation[]
+  emergencyCandidates      EmergencyCandidate[]
+
+  @@index([hostId])
+  @@index([propertyId])
+  @@index([status, city])
+  @@index([latitude, longitude])
+}
+
+model ChargerConnector {
+  id         String        @id @default(uuid()) @db.Uuid
+  chargerId  String        @db.Uuid
+  type       ConnectorType
+  maxPowerKw Decimal       @db.Decimal(6, 2)
+  quantity   Int           @default(1)
+  charger    Charger       @relation(fields: [chargerId], references: [id], onDelete: Cascade)
+
+  @@index([chargerId, type])
+}
+
+model Reservation {
+  id                String            @id @default(uuid()) @db.Uuid
+  chargerId         String            @db.Uuid
+  driverId          String            @db.Uuid
+  status            ReservationStatus @default(PENDING_PAYMENT)
+  startsAt          DateTime
+  endsAt            DateTime
+  estimatedKwh      Decimal?          @db.Decimal(8, 2)
+  totalAmountPaise  Int
+  isEmergency       Boolean           @default(false)
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  charger           Charger           @relation(fields: [chargerId], references: [id], onDelete: Restrict)
+  driver            User              @relation("DriverReservations", fields: [driverId], references: [id], onDelete: Restrict)
+  payment           Payment?
+  emergencyRequestId String?          @unique @db.Uuid
+  emergencyRequest  EmergencyRequest? @relation(fields: [emergencyRequestId], references: [id], onDelete: SetNull)
+
+  @@index([chargerId, startsAt, endsAt])
+  @@index([driverId, status])
+}
+
+model EmergencyRequest {
+  id                  String                 @id @default(uuid()) @db.Uuid
+  driverId            String                 @db.Uuid
+  vehicleId           String                 @db.Uuid
+  idempotencyKey      String                 @db.VarChar(128)
+  latitude            Decimal                @db.Decimal(9, 6)
+  longitude           Decimal                @db.Decimal(9, 6)
+  radiusMeters        Int
+  candidateLimit      Int
+  requestedMinutes    Int
+  status              EmergencyRequestStatus @default(PENDING)
+  expiresAt           DateTime
+  acceptedCandidateId String?                @db.Uuid
+  offeredCandidateId  String?                @db.Uuid
+  cancelledAt         DateTime?
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  driver              User                   @relation("EmergencyDriverRequests", fields: [driverId], references: [id], onDelete: Cascade)
+  vehicle             Vehicle                @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  candidates          EmergencyCandidate[]
+  reservation         Reservation?
+
+  @@unique([driverId, idempotencyKey])
+  @@index([driverId, status])
+  @@index([expiresAt, status])
+}
+
+model EmergencyCandidate {
+  id                   String                   @id @default(uuid()) @db.Uuid
+  requestId            String                   @db.Uuid
+  chargerId            String                   @db.Uuid
+  hostId               String                   @db.Uuid
+  rank                 Int
+  distanceMeters       Int
+  compatibleConnectors ConnectorType[]
+  status               EmergencyCandidateStatus @default(PENDING)
+  expiresAt            DateTime
+  offeredAt            DateTime?
+  offerExpiresAt       DateTime?
+  respondedAt          DateTime?
+  createdAt            DateTime                 @default(now())
+
+  request              EmergencyRequest         @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  charger              Charger                  @relation(fields: [chargerId], references: [id], onDelete: Restrict)
+  notifications        NotificationDelivery[]
+
+  @@unique([requestId, chargerId])
+  @@index([hostId, status, expiresAt])
+  @@index([requestId, rank])
+}
+
+model NotificationDelivery {
+  id            String                     @id @default(uuid()) @db.Uuid
+  candidateId   String                     @db.Uuid
+  channel       String                     @db.VarChar(32)
+  status        NotificationDeliveryStatus @default(PENDING)
+  deliveredAt   DateTime?
+  failureReason String?                    @db.VarChar(240)
+  createdAt     DateTime                   @default(now())
+  candidate     EmergencyCandidate         @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+
+  @@index([candidateId, status])
+  @@unique([candidateId, channel])
+}
+
+model Payment {
+  id                String        @id @default(uuid()) @db.Uuid
+  reservationId     String        @unique @db.Uuid
+  driverId          String        @db.Uuid
+  provider           String        @default("razorpay") @db.VarChar(40)
+  providerOrderId    String?       @unique @db.VarChar(100)
+  providerPaymentId  String?       @unique @db.VarChar(100)
+  status             PaymentStatus @default(CREATED)
+  amountPaise        Int
+  currency           String        @default("INR") @db.Char(3)
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  reservation        Reservation   @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  driver             User          @relation("DriverPayments", fields: [driverId], references: [id], onDelete: Restrict)
+
+  @@index([driverId, status])
+}
+
+model EmergencyOutboxEvent {
+  id          String                      @id @default(uuid()) @db.Uuid
+  candidateId String                      @db.Uuid
+  eventType   String                      @db.VarChar(80)
+  status      EmergencyOutboxEventStatus  @default(PENDING)
+  attempts    Int                         @default(0)
+  availableAt DateTime                    @default(now())
+  lockedAt    DateTime?
+  processedAt DateTime?
+  lastError   String?                     @db.VarChar(1000)
+  createdAt   DateTime                    @default(now())
+  updatedAt   DateTime                    @updatedAt
+
+  @@unique([candidateId, eventType])
+  @@index([status, availableAt])
+  @@index([status, lockedAt])
+}
