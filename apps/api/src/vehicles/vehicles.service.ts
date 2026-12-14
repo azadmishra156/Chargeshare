@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, type ConnectorType, type Vehicle } from '@prisma/client';
 
 import type { CreateVehicleDto } from './dto/create-vehicle.dto.js';
@@ -94,6 +94,13 @@ export class VehiclesService {
     await this.prisma.$transaction(async (tx) => {
       const existing = await tx.vehicle.findFirst({ where: { id, ownerId } });
       if (!existing) throw new NotFoundException('Vehicle not found');
+      const references = await tx.vehicle.findUniqueOrThrow({
+        where: { id },
+        select: { _count: { select: { reservations: true } } },
+      });
+      if (references._count.reservations > 0) {
+        throw new ConflictException('Vehicle has scheduled bookings and cannot be deleted');
+      }
       await tx.vehicle.delete({ where: { id } });
       if (existing.isDefault) {
         const replacement = await tx.vehicle.findFirst({ where: { ownerId }, orderBy: { createdAt: 'asc' } });

@@ -11,6 +11,8 @@ export default defineConfig({
     // Native Argon2 is stable in Vitest's single thread on Windows. Forked
     // workers have previously crashed with exit code 3221226505.
     pool: 'threads',
-    singleThread: true,
+    // Vitest 4 removed `singleThread`; one worker is the replacement. Suites also
+    // share one test database, so files must not run at the same time.
+    maxWorkers: 1,
   },
 });

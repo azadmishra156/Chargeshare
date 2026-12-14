@@ -19,6 +19,7 @@ import {
   ChargerStatus,
 } from '@prisma/client';
 
+import { isReservationConflictError } from '../common/reservation-conflict.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { CreateEmergencyDto } from './dto/emergency.dto.js';
 import { EmergencyNotificationService } from './notification.service.js';
@@ -74,6 +75,10 @@ export class EmergencyService {
     }
 
     const expiresAt = new Date(Date.now() + 5 * 60_000);
+    const slotStartsAt = new Date();
+    const slotEndsAt = new Date(
+      slotStartsAt.getTime() + dto.requestedMinutes * 60_000,
+    );
 
     const rows = await this.prisma.$queryRaw<
       Array<{
@@ -119,6 +124,15 @@ export class EmergencyService {
             FROM "ChargerConnector" cc
             WHERE cc."chargerId" = c.id
               AND cc."type"::text IN (${Prisma.join(vehicle.connectorTypes)})
+          )
+          -- Don't spend an offer on a charger whose slot is already reserved.
+          AND NOT EXISTS (
+            SELECT 1
+            FROM "Reservation" r
+            WHERE r."chargerId" = c.id
+              AND r."status" IN ('CONFIRMED', 'IN_PROGRESS')
+              AND r."startsAt" < ${slotEndsAt}
+              AND r."endsAt" > ${slotStartsAt}
           )
         ORDER BY distance
         LIMIT ${dto.candidateLimit}
@@ -365,6 +379,13 @@ export class EmergencyService {
         driverId: candidate.request.driverId,
         requestId: candidate.requestId,
       };
+    }).catch((error: unknown) => {
+      if (isReservationConflictError(error)) {
+        throw new ConflictException(
+          'This charger already has a confirmed reservation in that time slot',
+        );
+      }
+      throw error;
     });
 
     this.gateway.emitDriver(
