@@ -25,6 +25,6 @@ apps/api/src/generated/prisma/
 # Local recovery copies and accidental shell artifacts; keep outside version control.
 *.bak
 *.backup.ts
-/{
-/{console.error(e)
+/[{]
+/[{]console.error(e)
 /configValues\[key\])

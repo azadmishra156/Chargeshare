@@ -17,6 +17,7 @@ import { HostsModule } from './hosts/hosts.module.js';
 import { ChargersModule } from './chargers/chargers.module.js';
 import { DiscoveryModule } from './discovery/discovery.module.js';
 import { EmergencyModule } from './emergency/emergency.module.js';
+import { BookingsModule } from './bookings/bookings.module.js';
 import { RateLimitMiddleware } from './common/rate-limit.middleware.js';
 
 function validateEnvironment(
@@ -78,6 +79,7 @@ function validateEnvironment(
     ChargersModule,
     DiscoveryModule,
     EmergencyModule,
+    BookingsModule,
   ],
   providers: [RateLimitMiddleware],
   controllers: [HealthController],

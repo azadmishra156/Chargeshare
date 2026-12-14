@@ -48,8 +48,10 @@ enum ConnectorType {
 }
 
 enum ReservationStatus {
+  PENDING
   PENDING_PAYMENT
   CONFIRMED
+  REJECTED
   IN_PROGRESS
   COMPLETED
   CANCELLED
@@ -174,6 +176,7 @@ model Vehicle {
   updatedAt           DateTime        @updatedAt
   owner               User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   emergencyRequests   EmergencyRequest[]
+  reservations        Reservation[]    @relation("ReservationVehicle")
 
   @@index([ownerId, createdAt])
 }
@@ -250,9 +253,14 @@ model Reservation {
   id                String            @id @default(uuid()) @db.Uuid
   chargerId         String            @db.Uuid
   driverId          String            @db.Uuid
-  status            ReservationStatus @default(PENDING_PAYMENT)
+  vehicleId         String?           @db.Uuid
+  selectedConnector ConnectorType?
+  status            ReservationStatus @default(PENDING)
   startsAt          DateTime
   endsAt            DateTime
+  requestExpiresAt  DateTime?
+  respondedAt       DateTime?
+  cancelledAt       DateTime?
   estimatedKwh      Decimal?          @db.Decimal(8, 2)
   totalAmountPaise  Int
   isEmergency       Boolean           @default(false)
@@ -260,12 +268,15 @@ model Reservation {
   updatedAt         DateTime          @updatedAt
   charger           Charger           @relation(fields: [chargerId], references: [id], onDelete: Restrict)
   driver            User              @relation("DriverReservations", fields: [driverId], references: [id], onDelete: Restrict)
+  vehicle           Vehicle?          @relation("ReservationVehicle", fields: [vehicleId], references: [id], onDelete: Restrict)
   payment           Payment?
   emergencyRequestId String?          @unique @db.Uuid
   emergencyRequest  EmergencyRequest? @relation(fields: [emergencyRequestId], references: [id], onDelete: SetNull)
 
   @@index([chargerId, startsAt, endsAt])
   @@index([driverId, status])
+  @@index([chargerId, status, startsAt])
+  @@index([requestExpiresAt, status])
 }
 
 model EmergencyRequest {

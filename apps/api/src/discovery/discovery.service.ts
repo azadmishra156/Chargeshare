@@ -1,6 +1,11 @@
 
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma, type ConnectorType } from '@prisma/client';
+import { chargerFreeSql } from '../common/reservation-conflict.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { NearbyQueryDto } from './dto/nearby-query.dto.js';
 
@@ -105,6 +110,11 @@ export class DiscoveryService {
       );
     }
 
+    const slot = this.requestedSlot(query);
+    if (slot) {
+      conditions.push(chargerFreeSql(slot.startsAt, slot.endsAt));
+    }
+
     const where = Prisma.join(conditions, ' AND ');
     const offset = (query.page - 1) * query.pageSize;
 
@@ -160,6 +170,27 @@ export class DiscoveryService {
           (Number(row.distanceMeters) / 1000).toFixed(2),
         ),
       })),
+    };
+  }
+
+  /** Both fields are optional, but only meaningful together. */
+  private requestedSlot(query: NearbyQueryDto) {
+    if (query.startsAt === undefined && query.durationMinutes === undefined) {
+      return null;
+    }
+    if (query.startsAt === undefined || query.durationMinutes === undefined) {
+      throw new BadRequestException(
+        'startsAt and durationMinutes must be provided together',
+      );
+    }
+
+    const startsAt = new Date(query.startsAt);
+    if (!Number.isFinite(startsAt.getTime()) || startsAt <= new Date()) {
+      throw new BadRequestException('startsAt must be in the future');
+    }
+    return {
+      startsAt,
+      endsAt: new Date(startsAt.getTime() + query.durationMinutes * 60_000),
     };
   }
 }
