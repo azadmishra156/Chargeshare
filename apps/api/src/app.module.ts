@@ -18,24 +18,9 @@ import { ChargersModule } from './chargers/chargers.module.js';
 import { DiscoveryModule } from './discovery/discovery.module.js';
 import { EmergencyModule } from './emergency/emergency.module.js';
 import { BookingsModule } from './bookings/bookings.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
+import { validateEnvironment } from './common/environment.js';
 import { RateLimitMiddleware } from './common/rate-limit.middleware.js';
-
-function validateEnvironment(
-  config: Record<string, unknown>,
-): Record<string, unknown> {
-  const required = ['DATABASE_URL', 'JWT_ACCESS_SECRET', 'REDIS_URL'];
-
-  for (const key of required) {
-    if (
-      typeof config[key] !== 'string' ||
-      config[key].trim().length === 0
-    ) {
-      throw new Error(`${key} must be configured.`);
-    }
-  }
-
-  return config;
-}
 
 @Module({
   imports: [
@@ -80,6 +65,7 @@ function validateEnvironment(
     DiscoveryModule,
     EmergencyModule,
     BookingsModule,
+    NotificationsModule,
   ],
   providers: [RateLimitMiddleware],
   controllers: [HealthController],

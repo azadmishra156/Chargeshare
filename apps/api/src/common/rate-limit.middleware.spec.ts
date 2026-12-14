@@ -131,6 +131,49 @@ describe('RateLimitMiddleware', () => {
     expect(response.statusCode).toBe(429);
   });
 
+  it.each([
+    ['/v1/auth/login', 5],
+    ['/v1/auth/register', 3],
+    ['/v1/auth/refresh', 10],
+    ['/v1/host/verification-documents', 5],
+    ['/v1/emergency/requests', 5],
+  ])('counts every spelling of %s towards one limit', async (path, limit) => {
+    const middleware = new RateLimitMiddleware({
+      getOrThrow: () => 'redis://localhost:6379',
+      get: (_key: string, fallback: string) => fallback,
+    } as never);
+    const spellings = [path, `${path}/`, path.toUpperCase(), `${path.toUpperCase()}/`];
+
+    const next = vi.fn();
+    for (let index = 0; index < limit + 4; index += 1) {
+      await middleware.use(
+        makeRequest(spellings[index % 4], 'POST') as never,
+        makeResponse() as never,
+        next,
+      );
+    }
+    expect(next).toHaveBeenCalledTimes(limit);
+  });
+
+  it('answers health checks without counting them or needing Redis', async () => {
+    redisState.fail = true;
+    const middleware = new RateLimitMiddleware({
+      getOrThrow: () => 'redis://localhost:6379',
+      get: (_key: string, fallback: string) => fallback,
+    } as never);
+    const next = vi.fn();
+    const response = makeResponse();
+    await middleware.use(makeRequest('/v1/health') as never, response as never, next);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(response.headers.size).toBe(0);
+
+    // Only the endpoint itself, not whatever else is sent to or near it.
+    for (const [path, method] of [['/v1/health', 'POST'], ['/v1/health/x', 'GET'], ['/x/v1/health', 'GET']] as const) {
+      await middleware.use(makeRequest(path, method) as never, makeResponse() as never, next);
+    }
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
   it('fails closed when Redis is unavailable', async () => {
     redisState.fail = true;
     const middleware = new RateLimitMiddleware({

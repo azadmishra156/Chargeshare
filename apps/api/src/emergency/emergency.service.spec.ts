@@ -39,6 +39,7 @@ describe('EmergencyService - offer expiry and acceptance', () => {
 
     reservation: {
       create: vi.fn(),
+      findFirst: vi.fn().mockResolvedValue(null),
     },
   };
 

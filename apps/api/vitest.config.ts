@@ -8,11 +8,10 @@ export default defineConfig({
     testTimeout: 30_000,
     hookTimeout: 30_000,
 
-    // Native Argon2 is stable in Vitest's single thread on Windows. Forked
-    // workers have previously crashed with exit code 3221226505.
-    pool: 'threads',
-    // Vitest 4 removed `singleThread`; one worker is the replacement. Suites also
-    // share one test database, so files must not run at the same time.
+    // On Windows with Node 24, worker threads intermittently crash the whole run
+    // with exit code 3221226505 or 3221225477 and no summary. Processes don't.
+    pool: 'forks',
+    // Suites share one test database, so files must not run at the same time.
     maxWorkers: 1,
   },
 });

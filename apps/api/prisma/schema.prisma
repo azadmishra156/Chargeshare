@@ -96,6 +96,23 @@ enum EmergencyOutboxEventStatus {
   FAILED
 }
 
+enum NotificationType {
+  BOOKING_REQUESTED
+  BOOKING_ACCEPTED
+  BOOKING_REJECTED
+  BOOKING_CANCELLED_BY_DRIVER
+  BOOKING_CANCELLED_BY_HOST
+  BOOKING_EXPIRED
+  BOOKING_COMPLETED
+}
+
+enum NotificationDispatchStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+}
+
 model User {
   id                 String             @id @default(uuid()) @db.Uuid
   phone              String             @unique @db.VarChar(20)
@@ -114,6 +131,7 @@ model User {
   hostProfile        HostProfile?
   hostProperties     HostProperty[]
   emergencyRequests  EmergencyRequest[] @relation("EmergencyDriverRequests")
+  notifications      Notification[]
 
   @@index([verificationStatus])
 }
@@ -272,6 +290,7 @@ model Reservation {
   payment           Payment?
   emergencyRequestId String?          @unique @db.Uuid
   emergencyRequest  EmergencyRequest? @relation(fields: [emergencyRequestId], references: [id], onDelete: SetNull)
+  notifications     Notification[]
 
   @@index([chargerId, startsAt, endsAt])
   @@index([driverId, status])
@@ -343,6 +362,32 @@ model NotificationDelivery {
 
   @@index([candidateId, status])
   @@unique([candidateId, channel])
+}
+
+/// A user's in-app notification and, in the same row, its outbox entry: it is
+/// written in the transaction that changes the booking, then pushed later.
+model Notification {
+  id             String                     @id @default(uuid()) @db.Uuid
+  recipientId    String                     @db.Uuid
+  recipientRole  UserRole
+  reservationId  String                     @db.Uuid
+  type           NotificationType
+  readAt         DateTime?
+  createdAt      DateTime                   @default(now())
+  dispatchStatus NotificationDispatchStatus @default(PENDING)
+  attempts       Int                        @default(0)
+  availableAt    DateTime                   @default(now())
+  lockedAt       DateTime?
+  processedAt    DateTime?
+  pushedAt       DateTime?
+  lastError      String?                    @db.VarChar(1000)
+  recipient      User                       @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  reservation    Reservation                @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+
+  @@unique([reservationId, type, recipientRole])
+  @@index([recipientId, createdAt, id])
+  @@index([dispatchStatus, availableAt])
+  @@index([dispatchStatus, lockedAt])
 }
 
 model Payment {

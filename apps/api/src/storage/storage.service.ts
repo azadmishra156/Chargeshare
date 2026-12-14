@@ -63,8 +63,11 @@ export class StorageService implements OnModuleDestroy {
       );
     }
 
+    const protocols =
+      process.env.NODE_ENV === 'production' ? ['https:'] : ['http:', 'https:'];
+
     if (
-      !['http:', 'https:'].includes(parsedEndpoint.protocol) ||
+      !protocols.includes(parsedEndpoint.protocol) ||
       !region.trim() ||
       !bucket.trim() ||
       !accessKeyId.trim() ||

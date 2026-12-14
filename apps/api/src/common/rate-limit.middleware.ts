@@ -14,6 +14,9 @@ type RateRule = {
   windowMs: number;
 };
 
+/** Answers without Redis, so orchestration probes survive an outage. */
+const HEALTH_PATH = '/v1/health';
+
 const RATE_RULES: Array<{ matches: (path: string, method: string) => boolean; rule: RateRule; name: string }> = [
   { name: 'auth-login', matches: (p, m) => m === 'POST' && p.endsWith('/auth/login'), rule: { limit: 5, windowMs: 60_000 } },
   { name: 'auth-register', matches: (p, m) => m === 'POST' && p.endsWith('/auth/register'), rule: { limit: 3, windowMs: 60_000 } },
@@ -30,6 +33,11 @@ end
 local ttl = redis.call('PTTL', KEYS[1])
 return { current, ttl }
 `;
+
+/** Express routing ignores case and a trailing slash, so the rules must too. */
+function routedPath(path: string): string {
+  return path.toLowerCase().replace(/\/+$/, '') || '/';
+}
 
 @Injectable()
 export class RateLimitMiddleware implements NestMiddleware {
@@ -70,8 +78,15 @@ export class RateLimitMiddleware implements NestMiddleware {
       return;
     }
 
-    const path = req.path || req.originalUrl.split('?')[0] || '/';
+    const path = routedPath(
+      req.path || req.originalUrl.split('?')[0] || '/',
+    );
     const method = req.method.toUpperCase();
+    if (path === HEALTH_PATH && (method === 'GET' || method === 'HEAD')) {
+      next();
+      return;
+    }
+
     const selected = RATE_RULES.find((entry) => entry.matches(path, method));
     const rule = selected?.rule ?? this.defaultRule;
     const ruleName = selected?.name ?? 'api';

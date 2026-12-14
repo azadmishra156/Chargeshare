@@ -1,6 +1,7 @@
 
 import { UserRole } from '@prisma/client';
-import type { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import type { Namespace, Socket } from 'socket.io';
 import {
   beforeEach,
@@ -31,11 +32,14 @@ describe('EmergencyGateway', () => {
     validate,
   } as unknown as JwtStrategy;
 
+  const secret = 'gateway-test-secret-of-at-least-32-bytes';
+  const config = new ConfigService({ JWT_ACCESS_SECRET: secret });
+
   let gateway: EmergencyGateway;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    gateway = new EmergencyGateway(jwtService, jwtStrategy);
+    gateway = new EmergencyGateway(jwtService, jwtStrategy, config);
   });
 
   function createSocket(token?: string): Socket {
@@ -119,6 +123,33 @@ describe('EmergencyGateway', () => {
     await gateway.handleConnection(socket);
 
     expect(join).toHaveBeenCalledWith(['host:host-123']);
+  });
+
+  it('verifies real tokens with the API secret and accepts only HS256', async () => {
+    // Configured like AuthModule, which registers JwtModule without a secret.
+    const realJwt = new JwtService({});
+    gateway = new EmergencyGateway(realJwt, jwtStrategy, config);
+    const user: AuthenticatedUser = {
+      id: 'driver-123',
+      roles: [UserRole.DRIVER],
+      sessionId: 'session-123',
+    };
+    validate.mockResolvedValue(user);
+
+    const connect = async (options: {
+      secret: string;
+      algorithm?: 'HS256' | 'HS512';
+    }) =>
+      authenticateSocket(
+        createSocket(
+          await realJwt.signAsync({ sub: user.id, sid: user.sessionId }, options),
+        ),
+      );
+
+    expect(await connect({ secret })).toBeUndefined();
+    expect(await connect({ secret: `${secret}-other` })).toBeInstanceOf(Error);
+    expect(await connect({ secret, algorithm: 'HS512' })).toBeInstanceOf(Error);
+    expect(validate).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a connection without an access token', async () => {

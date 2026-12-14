@@ -11,6 +11,8 @@ import { EmergencyService } from './emergency.service.js';
 import { EmergencyOfferExpiryProcessor } from './emergency-offer-expiry.processor.js';
 import { EmergencyOutboxDispatcherService } from './emergency-outbox-dispatcher.service.js';
 
+import { SocketSessionService } from './socket-session.service.js';
+
 import { EMERGENCY_OFFER_QUEUE } from './emergency-queue.constants.js';
 
 @Module({
@@ -32,6 +34,11 @@ import { EMERGENCY_OFFER_QUEUE } from './emergency-queue.constants.js';
     EmergencyService,
     EmergencyOfferExpiryProcessor,
     EmergencyOutboxDispatcherService,
+    SocketSessionService,
+  ],
+
+  exports: [
+    EmergencyGateway,
   ],
 })
 export class EmergencyModule {}

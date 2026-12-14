@@ -15,6 +15,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../auth/guards/roles.guard.js';
+import { PageQueryDto } from '../common/pagination.js';
 import { BookingsService } from './bookings.service.js';
 import {
   AvailabilityQueryDto,
@@ -75,8 +76,11 @@ export class BookingsController {
 
   @Get('host/requests')
   @Roles(UserRole.HOST)
-  listHostRequests(@CurrentUser() user: AuthenticatedUser) {
-    return this.bookings.listRequestsForHost(user.id);
+  listHostRequests(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: PageQueryDto,
+  ) {
+    return this.bookings.listRequestsForHost(user.id, query);
   }
 
   @Get('host/reservations')

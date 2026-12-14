@@ -256,7 +256,7 @@ describe('Scheduled booking HTTP flow', () => {
     await as(otherHostToken).post(`bookings/host/reservations/${body.id}/reject`).expect(404);
     await as(otherHostToken).post(`bookings/host/reservations/${body.id}/cancel`).expect(404);
     const others = await as(otherHostToken).get('bookings/host/reservations').expect(200);
-    expect(others.body).toEqual([]);
+    expect(others.body).toEqual({ page: 1, pageSize: 20, total: 0, totalPages: 0, results: [] });
 
     const own = await as(driverToken).get(`bookings/${body.id}`).expect(200);
     expect(own.body.status).toBe(ReservationStatus.PENDING);
@@ -284,24 +284,24 @@ describe('Scheduled booking HTTP flow', () => {
     await accept(confirmed.body.id).expect(201);
     await as(hostToken).post(`bookings/host/reservations/${rejected.body.id}/reject`).expect(201);
 
-    const ids = (body: Array<{ id: string }>) => body.map((item) => item.id);
-    const inbox = await as(hostToken).get('bookings/host/requests').expect(200);
+    const ids = (body: { results: Array<{ id: string }> }) => body.results.map((item) => item.id);
+    const inbox = await as(hostToken).get('bookings/host/requests').query({ pageSize: 50 }).expect(200);
     expect(ids(inbox.body)).toContain(pending.body.id);
     expect(ids(inbox.body)).not.toContain(confirmed.body.id);
 
-    const upcoming = await as(hostToken).get('bookings/host/reservations').query({ scope: 'UPCOMING', status: 'CONFIRMED' }).expect(200);
+    const upcoming = await as(hostToken).get('bookings/host/reservations').query({ scope: 'UPCOMING', status: 'CONFIRMED', pageSize: 50 }).expect(200);
     expect(ids(upcoming.body)).toContain(confirmed.body.id);
     expect(ids(upcoming.body)).not.toContain(pending.body.id);
 
-    const history = await as(hostToken).get('bookings/host/reservations').query({ scope: 'HISTORY' }).expect(200);
+    const history = await as(hostToken).get('bookings/host/reservations').query({ scope: 'HISTORY', pageSize: 50 }).expect(200);
     expect(ids(history.body)).toContain(rejected.body.id);
     expect(ids(history.body)).not.toContain(confirmed.body.id);
 
-    const item = inbox.body.find((row: { id: string }) => row.id === pending.body.id);
+    const item = inbox.body.results.find((row: { id: string }) => row.id === pending.body.id);
     expect(Object.keys(item.driver)).toEqual(['displayName']);
     expect(item).not.toHaveProperty('driverId');
 
-    const driverHistory = await as(driverToken).get('bookings').query({ scope: 'HISTORY' }).expect(200);
+    const driverHistory = await as(driverToken).get('bookings').query({ scope: 'HISTORY', pageSize: 50 }).expect(200);
     expect(ids(driverHistory.body)).toContain(rejected.body.id);
     await as(driverToken).get('bookings').query({ scope: 'SOMETIMES' }).expect(400);
   });
