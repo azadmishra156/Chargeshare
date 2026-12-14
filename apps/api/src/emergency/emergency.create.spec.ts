@@ -76,6 +76,9 @@ describe('EmergencyService - creation response privacy', () => {
       vehicle: {
         findFirst: vi.fn(),
       },
+      reservation: {
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
       $queryRaw: vi.fn(),
       $transaction: vi.fn(
         async (callback: (transaction: any) => Promise<any>) =>

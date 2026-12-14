@@ -6,6 +6,7 @@ import { resolveTestEnvironment } from './test-environment.js';
 process.env.RATE_LIMIT_DISABLED = 'true';
 process.env.EMERGENCY_OUTBOX_DISPATCHER_ENABLED = 'false';
 process.env.SCHEDULED_BOOKING_SWEEPER_ENABLED = 'false';
+process.env.NOTIFICATION_DISPATCHER_ENABLED = 'false';
 
 // Never run against development data. Values already in process.env take
 // precedence over .env everywhere (Nest ConfigModule and Prisma included).

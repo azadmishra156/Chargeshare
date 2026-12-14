@@ -20,8 +20,12 @@ import {
 } from '@prisma/client';
 
 import {
+  BLOCKING_RESERVATION_STATUSES,
   chargerFreeSql,
+  findReservationConflict,
   isReservationConflictError,
+  lockDriverForReservation,
+  reservationConflictMessage,
 } from '../common/reservation-conflict.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { CreateEmergencyDto } from './dto/emergency.dto.js';
@@ -82,6 +86,14 @@ export class EmergencyService {
     const slotEndsAt = new Date(
       slotStartsAt.getTime() + dto.requestedMinutes * 60_000,
     );
+
+    // No host could accept this request, so don't send out offers for it.
+    const conflict = await findReservationConflict(
+      this.prisma,
+      { driverId },
+      { startsAt: slotStartsAt, endsAt: slotEndsAt },
+    );
+    if (conflict) throw new ConflictException(conflict);
 
     const rows = await this.prisma.$queryRaw<
       Array<{
@@ -316,6 +328,19 @@ export class EmergencyService {
         throw new ConflictException('Charger is no longer available');
       }
 
+      const { driverId } = candidate.request;
+      const endsAt = new Date(
+        now.getTime() + candidate.request.requestedMinutes * 60_000,
+      );
+
+      await lockDriverForReservation(tx, driverId);
+      const conflict = await findReservationConflict(
+        tx,
+        { chargerId: candidate.chargerId, driverId },
+        { startsAt: now, endsAt },
+      );
+      if (conflict) throw new ConflictException(conflict);
+
       const won = await tx.emergencyRequest.updateMany({
         where: {
           id: candidate.requestId,
@@ -337,14 +362,11 @@ export class EmergencyService {
       const reservation = await tx.reservation.create({
         data: {
           chargerId: candidate.chargerId,
-          driverId: candidate.request.driverId,
+          driverId,
           emergencyRequestId: candidate.requestId,
           status: ReservationStatus.CONFIRMED,
           startsAt: now,
-          endsAt: new Date(
-            now.getTime() +
-              candidate.request.requestedMinutes * 60_000,
-          ),
+          endsAt,
           totalAmountPaise: 0,
           isEmergency: true,
         },
@@ -372,14 +394,12 @@ export class EmergencyService {
 
       return {
         reservation,
-        driverId: candidate.request.driverId,
+        driverId,
         requestId: candidate.requestId,
       };
     }).catch((error: unknown) => {
       if (isReservationConflictError(error)) {
-        throw new ConflictException(
-          'This charger already has a confirmed reservation in that time slot',
-        );
+        throw new ConflictException(reservationConflictMessage(error));
       }
       throw error;
     });
@@ -516,6 +536,73 @@ export class EmergencyService {
     }
 
     return { status: EmergencyRequestStatus.CANCELLED };
+  }
+
+  /** Ends the driver's accepted emergency charging before its slot is over. */
+  async endByDriver(driverId: string, requestId: string) {
+    const ended = await this.endReservation({
+      driverId,
+      emergencyRequestId: requestId,
+    });
+    this.gateway.emitHost(ended.hostId, 'emergency.ended', { requestId });
+    return ended.reservation;
+  }
+
+  /** The same for the host, for example when the driver left or never came. */
+  async endByHost(hostId: string, candidateId: string) {
+    const request = await this.prisma.emergencyRequest.findFirst({
+      where: {
+        acceptedCandidateId: candidateId,
+        candidates: { some: { id: candidateId, hostId } },
+      },
+      select: { id: true, driverId: true },
+    });
+    if (!request) throw new NotFoundException('Emergency booking not found');
+
+    const { reservation } = await this.endReservation({
+      emergencyRequestId: request.id,
+      charger: { hostId },
+    });
+    this.gateway.emitDriver(request.driverId, 'emergency.ended', {
+      requestId: request.id,
+    });
+    return reservation;
+  }
+
+  /**
+   * Completing the reservation and shortening it to now frees both the charger
+   * and the driver. One conditional statement, so it can only happen once.
+   */
+  private async endReservation(owned: Prisma.ReservationWhereInput) {
+    const where = { ...owned, isEmergency: true };
+    const now = new Date();
+    const [ended] = await this.prisma.reservation.updateManyAndReturn({
+      where: {
+        ...where,
+        status: { in: [...BLOCKING_RESERVATION_STATUSES] },
+        startsAt: { lt: now },
+        endsAt: { gt: now },
+      },
+      data: { status: ReservationStatus.COMPLETED, endsAt: now },
+      select: {
+        id: true,
+        status: true,
+        startsAt: true,
+        endsAt: true,
+        charger: { select: { hostId: true } },
+      },
+    });
+    if (ended) {
+      const { charger, ...reservation } = ended;
+      return { hostId: charger.hostId, reservation };
+    }
+
+    const exists = await this.prisma.reservation.findFirst({
+      where,
+      select: { id: true },
+    });
+    if (!exists) throw new NotFoundException('Emergency booking not found');
+    throw new ConflictException('This emergency booking has already ended');
   }
 
   async expireRequest(requestId: string) {

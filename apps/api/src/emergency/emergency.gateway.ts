@@ -3,6 +3,7 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { UserRole } from '@prisma/client';
 import {
@@ -34,6 +35,7 @@ export class EmergencyGateway
   constructor(
     private readonly jwtService: JwtService,
     private readonly jwtStrategy: JwtStrategy,
+    private readonly config: ConfigService,
   ) {}
 
   afterInit(server: Namespace): void {
@@ -64,7 +66,10 @@ export class EmergencyGateway
     }
 
     const payload =
-      await this.jwtService.verifyAsync<AccessTokenPayload>(token);
+      await this.jwtService.verifyAsync<AccessTokenPayload>(token, {
+        secret: this.config.getOrThrow<string>('JWT_ACCESS_SECRET'),
+        algorithms: ['HS256'],
+      });
 
     if (
       !payload ||
@@ -135,21 +140,36 @@ export class EmergencyGateway
   ): void {
     this.server?.to(`host:${hostId}`).emit(event, payload);
   }
-async emitHostIfConnected(
-  hostId: string,
-  event: string,
-  payload: unknown,
-): Promise<boolean> {
-  const connectedSockets = await this.server
-    .in(`host:${hostId}`)
-    .fetchSockets();
 
-  if (connectedSockets.length === 0) {
-    return false;
+  emitHostIfConnected(
+    hostId: string,
+    event: string,
+    payload: unknown,
+  ): Promise<boolean> {
+    return this.emitIfConnected(`host:${hostId}`, event, payload);
   }
 
-  this.server.to(`host:${hostId}`).emit(event, payload);
+  emitDriverIfConnected(
+    driverId: string,
+    event: string,
+    payload: unknown,
+  ): Promise<boolean> {
+    return this.emitIfConnected(`driver:${driverId}`, event, payload);
+  }
 
-  return true;
-}
+  private async emitIfConnected(
+    room: string,
+    event: string,
+    payload: unknown,
+  ): Promise<boolean> {
+    const connectedSockets = await this.server.in(room).fetchSockets();
+
+    if (connectedSockets.length === 0) {
+      return false;
+    }
+
+    this.server.to(room).emit(event, payload);
+
+    return true;
+  }
 }

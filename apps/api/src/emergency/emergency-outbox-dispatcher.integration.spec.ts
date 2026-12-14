@@ -197,6 +197,8 @@ describe('Emergency outbox dispatcher integration', () => {
       data: {
         candidateId: candidate.id,
         eventType: EMERGENCY_OFFER_EXPIRY_EVENT,
+        // In the past, as the database clock can be slightly behind this one.
+        availableAt: new Date(Date.now() - 1000),
       },
     });
 

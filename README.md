@@ -49,7 +49,7 @@ All routes need a bearer token with the listed role. `startsAt` must be an ISO 8
 | Driver | `GET /v1/bookings` | Own bookings; optional `status` and `scope` (`UPCOMING` or `HISTORY`) |
 | Driver | `GET /v1/bookings/:id` | Booking details |
 | Driver | `POST /v1/bookings/:id/cancel` | Cancel |
-| Driver | `GET /v1/bookings/chargers/:chargerId/availability` | Check a slot: `vehicleId`, `connector`, `startsAt`, `durationMinutes` |
+| Driver | `GET /v1/bookings/chargers/:chargerId/availability` | Check a slot: `vehicleId`, `connector`, `startsAt`, `durationMinutes`. `reason` is `INCOMPATIBLE_CONNECTOR`, `SLOT_TAKEN` or `DRIVER_BUSY` |
 | Host | `GET /v1/bookings/host/requests` | Pending requests for own chargers |
 | Host | `GET /v1/bookings/host/reservations` | All reservations for own chargers; optional `status` and `scope` |
 | Host | `GET /v1/bookings/host/reservations/:id` | Reservation details |
@@ -61,11 +61,62 @@ All routes need a bearer token with the listed role. `startsAt` must be an ISO 8
 
 A booking that belongs to someone else returns `404`.
 
+#### Pagination
+
+The three list routes (`/v1/bookings`, `/v1/bookings/host/requests` and `/v1/bookings/host/reservations`) accept `page` (from 1, at most 10000) and `pageSize` (default 20, at most 50) and return:
+
+```json
+{ "page": 1, "pageSize": 20, "total": 42, "totalPages": 3, "results": [] }
+```
+
+Results are sorted by start time, then id. Upcoming and pending lists are ascending, all others descending. A page past the end is empty; an invalid value returns `400`.
+
+**Breaking change:** these routes used to return every booking as a plain array. Clients must now read `results` and request further pages. The items themselves are unchanged.
+
 ### Conflict prevention
 
-The PostgreSQL exclusion constraint `Reservation_no_active_overlap` is the final authority: one charger cannot have two overlapping `CONFIRMED` or `IN_PROGRESS` reservations, whether scheduled or emergency. Ranges are half-open, so back-to-back bookings are allowed. Acceptance runs in a transaction that locks the booking and its charger, and a lost race returns `409`. Pending and final states other than these two never block a slot.
+An accepted emergency booking can be ended before its slot is over, by the driver with `POST /v1/emergency/requests/:id/end` or by the host with `POST /v1/emergency/host/candidates/:id/end`. It becomes `COMPLETED`, its end time becomes the current time, and both the charger and the driver are free again. The other side receives `emergency.ended` over Socket.IO. A second call returns `409`.
 
-Emergency requests skip chargers whose slot is already reserved, and accepting an emergency offer that conflicts with a confirmed booking returns `409`.
+Two PostgreSQL exclusion constraints are the final authority. Among `CONFIRMED` and `IN_PROGRESS` reservations, scheduled or emergency:
+
+- `Reservation_no_active_overlap`: one charger cannot have two that overlap.
+- `Reservation_driver_no_active_overlap`: one driver cannot have two that overlap, even at different chargers.
+
+Ranges are half-open, so back-to-back bookings are allowed. Other states never block a slot. Acceptance runs in a transaction that locks the booking, its charger and its driver, and a lost race returns `409`. Requesting a slot that conflicts with a confirmed reservation of the charger or the driver also returns `409`.
+
+Emergency requests skip chargers whose slot is already reserved. Starting an emergency request, or accepting an offer, returns `409` when the driver already has a confirmed reservation in that time.
+
+The migration that adds the driver constraint fails, without changing data, if a database already contains such overlaps. This read-only query lists them; it should return no rows:
+
+```sql
+SELECT a."driverId", a."id", b."id", a."startsAt", a."endsAt", b."startsAt", b."endsAt"
+FROM "Reservation" a
+JOIN "Reservation" b ON a."driverId" = b."driverId" AND a."id" < b."id"
+WHERE a."status" IN ('CONFIRMED', 'IN_PROGRESS')
+  AND b."status" IN ('CONFIRMED', 'IN_PROGRESS')
+  AND a."startsAt" < b."endsAt"
+  AND b."startsAt" < a."endsAt";
+```
+
+### Notifications
+
+| Event | Type | Recipient |
+| --- | --- | --- |
+| Driver requests a booking | `BOOKING_REQUESTED` | Host |
+| Host accepts or rejects | `BOOKING_ACCEPTED`, `BOOKING_REJECTED` | Driver |
+| Driver cancels | `BOOKING_CANCELLED_BY_DRIVER` | Host |
+| Host cancels | `BOOKING_CANCELLED_BY_HOST` | Driver |
+| Request expires | `BOOKING_EXPIRED` | Driver |
+| Booked slot ends | `BOOKING_COMPLETED` | Driver and host |
+
+Each notification is stored in the transaction that changes the booking, and at most once per booking, type and recipient. A dispatcher then hands it to BullMQ (queue `booking-notifications`), which emits `notification.created` to the recipient in the `/emergency` Socket.IO namespace.
+
+The inbox is the reliable record. The live push is sent at most once, and can be missed when the recipient is offline or a process stops at that moment, so clients should load the inbox when they connect. Pushing is abandoned after an hour. Notifications contain the booking id and a fixed text, never names, contact details or addresses.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /v1/notifications` | Own notifications, newest first, paginated as above |
+| `POST /v1/notifications/:id/read` | Mark as read; safe to repeat |
 
 ### Background processing
 
@@ -76,6 +127,7 @@ Each request schedules a BullMQ job (queue `scheduled-booking-expiry`) with a de
 | `SCHEDULED_BOOKING_PENDING_TTL_MINUTES` | `30` | How long a host has to answer (1 to 1440) |
 | `SCHEDULED_BOOKING_MAX_DURATION_MINUTES` | `480` | Longest booking (15 to 1440) |
 | `SCHEDULED_BOOKING_SWEEPER_ENABLED` | `true` | Set to `false` to disable the sweep, as the tests do |
+| `NOTIFICATION_DISPATCHER_ENABLED` | `true` | Set to `false` to disable live pushes, as the tests do |
 
 ## Tests
 

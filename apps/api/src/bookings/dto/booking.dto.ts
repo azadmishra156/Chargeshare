@@ -11,6 +11,8 @@ import {
 } from 'class-validator';
 import { ConnectorType, ReservationStatus } from '@prisma/client';
 
+import { PageQueryDto } from '../../common/pagination.js';
+
 export const MIN_BOOKING_MINUTES = 15;
 /** Hard ceiling; the configured maximum is enforced by BookingsService. */
 export const MAX_BOOKING_MINUTES = 24 * 60;
@@ -48,7 +50,7 @@ export enum BookingScope {
   HISTORY = 'HISTORY',
 }
 
-export class BookingListQueryDto {
+export class BookingListQueryDto extends PageQueryDto {
   @IsOptional()
   @IsEnum(ReservationStatus)
   status?: ReservationStatus;

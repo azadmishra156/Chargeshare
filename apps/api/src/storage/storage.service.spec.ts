@@ -38,8 +38,17 @@ describe('StorageService - deletion security', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     service.onModuleDestroy();
     sendSpy.mockRestore();
+  });
+
+  it('refuses an unencrypted endpoint in production', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    await expect(
+      service.deleteObject('host-verification/profile-123/document-123.pdf'),
+    ).rejects.toThrow('configuration is invalid');
+    expect(sendSpy).not.toHaveBeenCalled();
   });
 
   it('deletes a valid verification document key', async () => {

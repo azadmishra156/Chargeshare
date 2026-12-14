@@ -14,6 +14,7 @@ import {
   type ChargerConnector,
   ChargerStatus,
   ConnectorType,
+  NotificationType,
   Prisma,
   ReservationStatus,
   type Vehicle,
@@ -23,9 +24,17 @@ import type { Queue } from 'bullmq';
 import { ConfigService } from '@nestjs/config';
 
 import {
-  BLOCKING_RESERVATION_STATUSES,
+  CHARGER_CONFLICT_MESSAGE,
+  findReservationConflict,
   isReservationConflictError,
+  lockDriverForReservation,
+  reservationConflictMessage,
 } from '../common/reservation-conflict.js';
+import {
+  bookingPartiesSelect,
+  NotificationsService,
+} from '../notifications/notifications.service.js';
+import { type PageQueryDto, pageWindow } from '../common/pagination.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   SCHEDULED_BOOKING_EXPIRY_JOB,
@@ -41,8 +50,6 @@ import {
 } from './dto/booking.dto.js';
 
 const SWEEP_INTERVAL_MS = 60_000;
-const SLOT_TAKEN_MESSAGE =
-  'This charger already has a confirmed reservation in that time slot';
 
 const CANCELLABLE_STATUSES: ReservationStatus[] = [
   ReservationStatus.PENDING,
@@ -107,6 +114,8 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
     @Inject(ConfigService) private readonly config: ConfigService,
     @InjectQueue(SCHEDULED_BOOKING_QUEUE)
     private readonly expiryQueue: Queue,
+    @Inject(NotificationsService)
+    private readonly notifications: NotificationsService,
   ) {}
 
   onModuleInit(): void {
@@ -140,9 +149,12 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    if (await this.hasConfirmedConflict(charger.id, window)) {
-      throw new ConflictException(SLOT_TAKEN_MESSAGE);
-    }
+    const conflict = await findReservationConflict(
+      this.prisma,
+      { chargerId: charger.id, driverId },
+      window,
+    );
+    if (conflict) throw new ConflictException(conflict);
 
     const estimatedKwh = powerKw
       .mul(dto.durationMinutes)
@@ -158,20 +170,28 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
       ),
     );
 
-    const reservation = await this.prisma.reservation.create({
-      data: {
-        chargerId: charger.id,
-        driverId,
-        vehicleId: vehicle.id,
-        selectedConnector: dto.connector,
-        status: ReservationStatus.PENDING,
-        startsAt: window.startsAt,
-        endsAt: window.endsAt,
-        requestExpiresAt,
-        estimatedKwh,
-        totalAmountPaise,
-      },
-      include: driverViewInclude,
+    const reservation = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.reservation.create({
+        data: {
+          chargerId: charger.id,
+          driverId,
+          vehicleId: vehicle.id,
+          selectedConnector: dto.connector,
+          status: ReservationStatus.PENDING,
+          startsAt: window.startsAt,
+          endsAt: window.endsAt,
+          requestExpiresAt,
+          estimatedKwh,
+          totalAmountPaise,
+        },
+        include: driverViewInclude,
+      });
+      await this.notifications.recordBookingEvent(
+        tx,
+        NotificationType.BOOKING_REQUESTED,
+        [{ id: created.id, driverId, charger: { hostId: charger.hostId } }],
+      );
+      return created;
     });
 
     await this.scheduleExpiry(reservation.id, requestExpiresAt);
@@ -180,12 +200,19 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
 
   async listForDriver(driverId: string, query: BookingListQueryDto = {}) {
     await this.settleDueBookings();
-    const rows = await this.prisma.reservation.findMany({
-      where: { driverId, isEmergency: false, ...this.listFilter(query) },
-      include: driverViewInclude,
-      orderBy: { startsAt: this.listOrder(query) },
-    });
-    return rows.map((row) => this.toDriverResponse(row));
+    const { skip, take, toPage } = pageWindow(query);
+    const where = { driverId, isEmergency: false, ...this.listFilter(query) };
+    const [total, rows] = await this.prisma.$transaction([
+      this.prisma.reservation.count({ where }),
+      this.prisma.reservation.findMany({
+        where,
+        include: driverViewInclude,
+        orderBy: this.listOrder(query),
+        skip,
+        take,
+      }),
+    ]);
+    return toPage(total, rows.map((row) => this.toDriverResponse(row)));
   }
 
   async getForDriver(driverId: string, id: string) {
@@ -202,22 +229,32 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
     return this.cancel(id, { driverId }, 'driver');
   }
 
-  listRequestsForHost(hostId: string) {
-    return this.listForHost(hostId, { status: ReservationStatus.PENDING });
+  listRequestsForHost(hostId: string, query: PageQueryDto = {}) {
+    return this.listForHost(hostId, {
+      ...query,
+      status: ReservationStatus.PENDING,
+    });
   }
 
   async listForHost(hostId: string, query: BookingListQueryDto = {}) {
     await this.settleDueBookings();
-    const rows = await this.prisma.reservation.findMany({
-      where: {
-        isEmergency: false,
-        charger: { hostId },
-        ...this.listFilter(query),
-      },
-      include: hostViewInclude,
-      orderBy: { startsAt: this.listOrder(query) },
-    });
-    return rows.map((row) => this.toHostResponse(row));
+    const { skip, take, toPage } = pageWindow(query);
+    const where = {
+      isEmergency: false,
+      charger: { hostId },
+      ...this.listFilter(query),
+    };
+    const [total, rows] = await this.prisma.$transaction([
+      this.prisma.reservation.count({ where }),
+      this.prisma.reservation.findMany({
+        where,
+        include: hostViewInclude,
+        orderBy: this.listOrder(query),
+        skip,
+        take,
+      }),
+    ]);
+    return toPage(total, rows.map((row) => this.toHostResponse(row)));
   }
 
   async getForHost(hostId: string, id: string) {
@@ -259,13 +296,16 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
           throw new ConflictException('Booking request has expired');
         }
 
-        // Serialize acceptances per charger and keep it from being paused
-        // underneath us. The exclusion constraint remains the final authority.
+        // Serialize acceptances per charger and driver, and keep the charger
+        // from being paused underneath us. The exclusion constraints remain
+        // the final authority.
         await tx.$queryRaw(Prisma.sql`
           SELECT "id" FROM "Charger"
           WHERE "id" = ${current.chargerId}::uuid
           FOR NO KEY UPDATE
         `);
+        await lockDriverForReservation(tx, current.driverId);
+
         const charger = await tx.charger.findUniqueOrThrow({
           where: { id: current.chargerId },
           include: { connectors: true },
@@ -287,7 +327,10 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
           );
         }
 
-        return tx.reservation.update({
+        const conflict = await findReservationConflict(tx, current, current);
+        if (conflict) throw new ConflictException(conflict);
+
+        const accepted = await tx.reservation.update({
           where: { id },
           data: {
             status: ReservationStatus.CONFIRMED,
@@ -295,11 +338,17 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
           },
           include: hostViewInclude,
         });
+        await this.notifications.recordBookingEvent(
+          tx,
+          NotificationType.BOOKING_ACCEPTED,
+          [{ id, driverId: current.driverId, charger: { hostId } }],
+        );
+        return accepted;
       });
       return this.toHostResponse(reservation);
     } catch (error) {
       if (isReservationConflictError(error)) {
-        throw new ConflictException(SLOT_TAKEN_MESSAGE);
+        throw new ConflictException(reservationConflictMessage(error));
       }
       throw error;
     }
@@ -307,17 +356,13 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
 
   async reject(hostId: string, id: string) {
     await this.expirePending(id);
-    const updated = await this.prisma.reservation.updateMany({
-      where: {
-        id,
-        isEmergency: false,
-        status: ReservationStatus.PENDING,
-        charger: { hostId },
-      },
-      data: { status: ReservationStatus.REJECTED, respondedAt: new Date() },
-    });
+    const rejected = await this.transition(
+      { id, status: ReservationStatus.PENDING, charger: { hostId } },
+      { status: ReservationStatus.REJECTED, respondedAt: new Date() },
+      NotificationType.BOOKING_REJECTED,
+    );
     const reservation = await this.getForHost(hostId, id);
-    if (updated.count !== 1) {
+    if (rejected !== 1) {
       throw new ConflictException('Only pending bookings can be rejected');
     }
     return reservation;
@@ -342,8 +387,15 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
     if (!this.compatiblePowerKw(charger, vehicle, dto.connector)) {
       return { available: false, reason: 'INCOMPATIBLE_CONNECTOR', ...window };
     }
-    if (await this.hasConfirmedConflict(charger.id, window)) {
-      return { available: false, reason: 'SLOT_TAKEN', ...window };
+    const conflict = await findReservationConflict(
+      this.prisma,
+      { chargerId: charger.id, driverId },
+      window,
+    );
+    if (conflict) {
+      const reason =
+        conflict === CHARGER_CONFLICT_MESSAGE ? 'SLOT_TAKEN' : 'DRIVER_BUSY';
+      return { available: false, reason, ...window };
     }
     return { available: true, ...window };
   }
@@ -362,30 +414,52 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
     id?: string,
   ): Promise<{ expired: number; completed: number }> {
     const expired = await this.expireDuePending(id);
-    const { count: completed } = await this.prisma.reservation.updateMany({
-      where: {
+    const completed = await this.transition(
+      {
         ...(id ? { id } : {}),
-        isEmergency: false,
         status: ReservationStatus.CONFIRMED,
         endsAt: { lte: new Date() },
       },
-      data: { status: ReservationStatus.COMPLETED },
-    });
+      { status: ReservationStatus.COMPLETED },
+      NotificationType.BOOKING_COMPLETED,
+    );
     return { expired, completed };
   }
 
-  private async expireDuePending(id?: string): Promise<number> {
+  private expireDuePending(id?: string): Promise<number> {
     const now = new Date();
-    const { count } = await this.prisma.reservation.updateMany({
-      where: {
+    return this.transition(
+      {
         ...(id ? { id } : {}),
-        isEmergency: false,
         status: ReservationStatus.PENDING,
         requestExpiresAt: { lte: now },
       },
-      data: { status: ReservationStatus.EXPIRED, respondedAt: now },
+      { status: ReservationStatus.EXPIRED, respondedAt: now },
+      NotificationType.BOOKING_EXPIRED,
+    );
+  }
+
+  /**
+   * Changes the scheduled bookings that match, and records the notifications
+   * for exactly those, in one transaction. Returns how many changed.
+   *
+   * The state check and the write are one statement, so concurrent or repeated
+   * calls never overwrite each other or announce the same change twice.
+   */
+  private transition(
+    where: Prisma.ReservationWhereInput,
+    data: Prisma.ReservationUpdateManyMutationInput,
+    event: NotificationType,
+  ): Promise<number> {
+    return this.prisma.$transaction(async (tx) => {
+      const changed = await tx.reservation.updateManyAndReturn({
+        where: { ...where, isEmergency: false },
+        data,
+        select: bookingPartiesSelect,
+      });
+      await this.notifications.recordBookingEvent(tx, event, changed);
+      return changed.length;
     });
-    return count;
   }
 
   private async runSweep(): Promise<void> {
@@ -431,20 +505,20 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
     await this.settleDueBookings(id);
     const now = new Date();
 
-    // The state check and the write are one statement, so a concurrent accept,
-    // reject, expiry or second cancel can never be overwritten.
-    const updated = await this.prisma.reservation.updateMany({
-      where: {
+    const cancelled = await this.transition(
+      {
         ...owner,
         id,
-        isEmergency: false,
         status: { in: CANCELLABLE_STATUSES },
         startsAt: { gt: now },
       },
-      data: { status: ReservationStatus.CANCELLED, cancelledAt: now },
-    });
+      { status: ReservationStatus.CANCELLED, cancelledAt: now },
+      actor === 'driver'
+        ? NotificationType.BOOKING_CANCELLED_BY_DRIVER
+        : NotificationType.BOOKING_CANCELLED_BY_HOST,
+    );
 
-    if (updated.count !== 1) {
+    if (cancelled !== 1) {
       const exists = await this.prisma.reservation.findFirst({
         where: { ...owner, id, isEmergency: false },
         select: { id: true },
@@ -528,22 +602,6 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
     return Prisma.Decimal.min(vehicleLimit, Prisma.Decimal.max(...powers));
   }
 
-  private async hasConfirmedConflict(
-    chargerId: string,
-    window: { startsAt: Date; endsAt: Date },
-  ): Promise<boolean> {
-    const conflict = await this.prisma.reservation.findFirst({
-      where: {
-        chargerId,
-        status: { in: [...BLOCKING_RESERVATION_STATUSES] },
-        startsAt: { lt: window.endsAt },
-        endsAt: { gt: window.startsAt },
-      },
-      select: { id: true },
-    });
-    return conflict !== null;
-  }
-
   private listFilter(query: BookingListQueryDto): Prisma.ReservationWhereInput {
     const filters: Prisma.ReservationWhereInput[] = [];
     if (query.status) filters.push({ status: query.status });
@@ -555,11 +613,16 @@ export class BookingsService implements OnModuleInit, OnModuleDestroy {
     return { AND: filters };
   }
 
-  private listOrder(query: BookingListQueryDto): Prisma.SortOrder {
-    return query.scope === BookingScope.UPCOMING ||
+  /** The id breaks ties, so pages never repeat or skip a booking. */
+  private listOrder(
+    query: BookingListQueryDto,
+  ): Prisma.ReservationOrderByWithRelationInput[] {
+    const direction =
+      query.scope === BookingScope.UPCOMING ||
       query.status === ReservationStatus.PENDING
-      ? 'asc'
-      : 'desc';
+        ? 'asc'
+        : 'desc';
+    return [{ startsAt: direction }, { id: direction }];
   }
 
   private pendingTtlMinutes(): number {
