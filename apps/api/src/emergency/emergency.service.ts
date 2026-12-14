@@ -19,7 +19,10 @@ import {
   ChargerStatus,
 } from '@prisma/client';
 
-import { isReservationConflictError } from '../common/reservation-conflict.js';
+import {
+  chargerFreeSql,
+  isReservationConflictError,
+} from '../common/reservation-conflict.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { CreateEmergencyDto } from './dto/emergency.dto.js';
 import { EmergencyNotificationService } from './notification.service.js';
@@ -126,14 +129,7 @@ export class EmergencyService {
               AND cc."type"::text IN (${Prisma.join(vehicle.connectorTypes)})
           )
           -- Don't spend an offer on a charger whose slot is already reserved.
-          AND NOT EXISTS (
-            SELECT 1
-            FROM "Reservation" r
-            WHERE r."chargerId" = c.id
-              AND r."status" IN ('CONFIRMED', 'IN_PROGRESS')
-              AND r."startsAt" < ${slotEndsAt}
-              AND r."endsAt" > ${slotStartsAt}
-          )
+          AND ${chargerFreeSql(slotStartsAt, slotEndsAt)}
         ORDER BY distance
         LIMIT ${dto.candidateLimit}
       `,

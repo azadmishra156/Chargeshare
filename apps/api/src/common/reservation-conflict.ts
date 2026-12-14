@@ -4,6 +4,24 @@ import { Prisma } from '@prisma/client';
 export const BLOCKING_RESERVATION_STATUSES = ['CONFIRMED', 'IN_PROGRESS'] as const;
 
 /**
+ * SQL condition: charger `c` has no active reservation in the given window.
+ *
+ * Reservation times are stored as UTC in columns without a time zone, while
+ * Prisma binds dates with one. Without the explicit conversion PostgreSQL
+ * would compare them in the session's time zone.
+ */
+export function chargerFreeSql(startsAt: Date, endsAt: Date): Prisma.Sql {
+  return Prisma.sql`NOT EXISTS (
+    SELECT 1
+    FROM "Reservation" r
+    WHERE r."chargerId" = c.id
+      AND r."status" IN ('CONFIRMED', 'IN_PROGRESS')
+      AND r."startsAt" < (${endsAt}::timestamptz AT TIME ZONE 'UTC')
+      AND r."endsAt" > (${startsAt}::timestamptz AT TIME ZONE 'UTC')
+  )`;
+}
+
+/**
  * True when PostgreSQL refused a reservation because another active one holds
  * the slot. Two simultaneous writers can also be resolved by the deadlock
  * detector while each waits on the other's exclusion-constraint entry; the

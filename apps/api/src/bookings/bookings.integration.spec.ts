@@ -9,6 +9,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   ChargerStatus,
+  PrismaClient,
   ReservationStatus,
   VerificationStatus,
 } from '@prisma/client';
@@ -18,6 +19,7 @@ import {
   SCHEDULED_BOOKING_EXPIRY_JOB,
   SCHEDULED_BOOKING_QUEUE,
 } from './booking-queue.constants.js';
+import { chargerFreeSql } from '../common/reservation-conflict.js';
 import { HttpExceptionFilter } from '../common/http-exception.filter.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
@@ -349,6 +351,25 @@ describe('Scheduled booking HTTP flow', () => {
     expect(await nearby({ startsAt: future(50), durationMinutes: 60 })).toContain(chargerId);
     await as(driverToken).get('discovery/chargers/nearby')
       .query({ latitude: 18.5, longitude: 73.8, startsAt }).expect(400);
+  });
+
+  it('finds booked slots correctly when the database session is not in UTC', async () => {
+    const startsAt = future(66);
+    const { body } = await createBooking(driverToken, startsAt).expect(201);
+    await accept(body.id).expect(201);
+
+    const url = new URL(process.env.DATABASE_URL!);
+    url.searchParams.set('options', '-c TimeZone=Asia/Kolkata');
+    const client = new PrismaClient({ datasources: { db: { url: url.toString() } } });
+    try {
+      const isFree = async (start: Date) => (await client.$queryRaw<Array<{ free: boolean }>>`
+        SELECT ${chargerFreeSql(start, new Date(start.getTime() + 60 * 60_000))} AS free
+        FROM "Charger" c WHERE c.id = ${chargerId}::uuid`)[0]!.free;
+      expect(await isFree(new Date(startsAt))).toBe(false);
+      expect(await isFree(new Date(new Date(startsAt).getTime() + 5.5 * 60 * 60_000))).toBe(true);
+    } finally {
+      await client.$disconnect();
+    }
   });
 
   it('accepts exactly one of several simultaneous acceptances of the same request', async () => {

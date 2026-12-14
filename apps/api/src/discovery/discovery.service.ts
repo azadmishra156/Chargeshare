@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma, type ConnectorType } from '@prisma/client';
+import { chargerFreeSql } from '../common/reservation-conflict.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { NearbyQueryDto } from './dto/nearby-query.dto.js';
 
@@ -111,16 +112,7 @@ export class DiscoveryService {
 
     const slot = this.requestedSlot(query);
     if (slot) {
-      conditions.push(
-        Prisma.sql`NOT EXISTS (
-          SELECT 1
-          FROM "Reservation" r
-          WHERE r."chargerId" = c.id
-          AND r."status" IN ('CONFIRMED', 'IN_PROGRESS')
-          AND r."startsAt" < ${slot.endsAt}
-          AND r."endsAt" > ${slot.startsAt}
-        )`,
-      );
+      conditions.push(chargerFreeSql(slot.startsAt, slot.endsAt));
     }
 
     const where = Prisma.join(conditions, ' AND ');
