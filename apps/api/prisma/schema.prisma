@@ -14,6 +14,12 @@ enum UserRole {
   ADMIN
 }
 
+/// Where a session refresh token lives: an httpOnly cookie, or native secure storage.
+enum AuthClientType {
+  WEB
+  NATIVE
+}
+
 enum VerificationStatus {
   PENDING
   VERIFIED
@@ -203,6 +209,7 @@ model AuthSession {
   id                  String    @id @default(uuid()) @db.Uuid
   userId              String    @db.Uuid
   familyId            String    @db.Uuid
+  clientType          AuthClientType @default(WEB)
   refreshTokenHash    String    @db.Text
   expiresAt           DateTime
   revokedAt           DateTime?

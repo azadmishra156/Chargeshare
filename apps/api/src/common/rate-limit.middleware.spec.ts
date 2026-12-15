@@ -135,6 +135,10 @@ describe('RateLimitMiddleware', () => {
     ['/v1/auth/login', 5],
     ['/v1/auth/register', 3],
     ['/v1/auth/refresh', 10],
+    ['/v1/auth/native/login', 5],
+    ['/v1/auth/native/register', 3],
+    ['/v1/auth/native/refresh', 10],
+    ['/v1/auth/native/logout', 10],
     ['/v1/host/verification-documents', 5],
     ['/v1/emergency/requests', 5],
   ])('counts every spelling of %s towards one limit', async (path, limit) => {

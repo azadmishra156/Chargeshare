@@ -17,10 +17,17 @@ type RateRule = {
 /** Answers without Redis, so orchestration probes survive an outage. */
 const HEALTH_PATH = '/v1/health';
 
+/** Web and native routes of one action share a limit, so neither doubles it. */
+function isAuthRoute(path: string, action: string): boolean {
+  return path.endsWith(`/auth/${action}`) || path.endsWith(`/auth/native/${action}`);
+}
+
 const RATE_RULES: Array<{ matches: (path: string, method: string) => boolean; rule: RateRule; name: string }> = [
-  { name: 'auth-login', matches: (p, m) => m === 'POST' && p.endsWith('/auth/login'), rule: { limit: 5, windowMs: 60_000 } },
-  { name: 'auth-register', matches: (p, m) => m === 'POST' && p.endsWith('/auth/register'), rule: { limit: 3, windowMs: 60_000 } },
-  { name: 'auth-refresh', matches: (p, m) => m === 'POST' && p.endsWith('/auth/refresh'), rule: { limit: 10, windowMs: 60_000 } },
+  { name: 'auth-login', matches: (p, m) => m === 'POST' && isAuthRoute(p, 'login'), rule: { limit: 5, windowMs: 60_000 } },
+  { name: 'auth-register', matches: (p, m) => m === 'POST' && isAuthRoute(p, 'register'), rule: { limit: 3, windowMs: 60_000 } },
+  { name: 'auth-refresh', matches: (p, m) => m === 'POST' && isAuthRoute(p, 'refresh'), rule: { limit: 10, windowMs: 60_000 } },
+  // Unauthenticated and runs an Argon2 check, like refresh.
+  { name: 'auth-native-logout', matches: (p, m) => m === 'POST' && p.endsWith('/auth/native/logout'), rule: { limit: 10, windowMs: 60_000 } },
   { name: 'verification-upload', matches: (p, m) => m === 'POST' && p.endsWith('/host/verification-documents'), rule: { limit: 5, windowMs: 3_600_000 } },
   { name: 'emergency-create', matches: (p, m) => m === 'POST' && p.endsWith('/emergency/requests'), rule: { limit: 5, windowMs: 60_000 } },
 ];
