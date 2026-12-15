@@ -1,9 +1,8 @@
-import { loginSchema, registerSchema, type RegisterInput } from '../auth-validation';
+import { loginSchema, registerSchema, toRegisterRequest, type RegisterInput } from '../auth-validation';
 import { toIndianE164 } from '../phone';
 
 const validForm: RegisterInput = {
   fullName: ' Test Driver ',
-  email: ' driver@example.test ',
   phone: '98765 43210',
   password: 'long enough password',
   confirmPassword: 'long enough password',
@@ -56,17 +55,15 @@ describe('registerSchema', () => {
     expect(registerSchema.parse(validForm)).toEqual({
       ...validForm,
       fullName: 'Test Driver',
-      email: 'driver@example.test',
       phone: '+919876543210',
     });
   });
 
   it('names every missing field', () => {
-    const empty = { fullName: ' ', email: '', phone: '', password: '', confirmPassword: '' };
+    const empty = { fullName: ' ', phone: '', password: '', confirmPassword: '' };
     expect(errorsFor(empty)).toEqual({
       fullName: 'Enter your full name.',
-      email: 'Enter your email address.',
-      phone: 'Enter your phone number.',
+      phone: 'Enter your mobile number.',
       password: 'Choose a password.',
       confirmPassword: 'Enter your password again.',
     });
@@ -88,5 +85,30 @@ describe('registerSchema', () => {
       phone: 'Enter a valid 10-digit Indian mobile number.',
       confirmPassword: 'The passwords don’t match.',
     });
+  });
+});
+
+describe('toRegisterRequest', () => {
+  it('sends the name as displayName and never the confirmation', () => {
+    const request = toRegisterRequest(registerSchema.parse(validForm));
+
+    expect(request).toEqual({
+      phone: '+919876543210',
+      password: 'long enough password',
+      displayName: 'Test Driver',
+    });
+    expect(request).not.toHaveProperty('confirmPassword');
+    expect(request).not.toHaveProperty('email');
+  });
+});
+
+describe('loginSchema limits', () => {
+  it('follows the API limit for the password length', () => {
+    expect(loginSchema.safeParse({ phone: '9876543210', password: 'p'.repeat(128) }).success).toBe(true);
+    expect(loginSchema.safeParse({ phone: '9876543210', password: 'p'.repeat(129) }).success).toBe(false);
+  });
+
+  it('accepts a number pasted with the +91 prefix', () => {
+    expect(loginSchema.parse({ phone: '+91 98765 43210', password: 'x' }).phone).toBe('+919876543210');
   });
 });

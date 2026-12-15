@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
+import { useMutation } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { StyleSheet, Text, View } from 'react-native';
 
@@ -11,23 +11,39 @@ import { PrimaryButton } from '@/components/primary-button';
 import { ScreenContainer } from '@/components/screen-container';
 import { TextLink } from '@/components/text-link';
 import { useBackToWelcome } from '@/hooks/use-back-to-welcome';
+import { register } from '@/services/auth';
 import { colors, spacing, typography } from '@/theme';
-import { registerSchema, type RegisterInput, type RegisterValues } from '@/utils/auth-validation';
+import { registerFailure } from '@/utils/auth-errors';
+import {
+  registerSchema,
+  toRegisterRequest,
+  type RegisterInput,
+  type RegisterValues,
+} from '@/utils/auth-validation';
 
 export default function RegisterScreen() {
   const router = useRouter();
   const goBack = useBackToWelcome();
-  const [showUnavailable, setShowUnavailable] = useState(false);
-  const { control, handleSubmit } = useForm<RegisterInput, unknown, RegisterValues>({
+  const { control, handleSubmit, setError } = useForm<RegisterInput, unknown, RegisterValues>({
     resolver: zodResolver(registerSchema),
-    defaultValues: { fullName: '', email: '', phone: '', password: '', confirmPassword: '' },
+    defaultValues: { fullName: '', phone: '', password: '', confirmPassword: '' },
   });
 
-  // M9.2 replaces this with the registration request. Nothing is sent or stored yet.
-  const submit = handleSubmit(
-    () => setShowUnavailable(true),
-    () => setShowUnavailable(false),
-  );
+  const createAccount = useMutation({
+    mutationFn: (values: RegisterValues) => register(toRegisterRequest(values)),
+    onSuccess: () => router.replace({ pathname: '/login', params: { registered: '1' } }),
+    onError: (error) => {
+      const failure = registerFailure(error);
+      if (failure.field) setError(failure.field, { message: failure.message }, { shouldFocus: true });
+    },
+  });
+
+  const submit = handleSubmit((values) => {
+    if (!createAccount.isPending) createAccount.mutate(values);
+  });
+
+  const failure = createAccount.isError ? registerFailure(createAccount.error) : null;
+  const busy = createAccount.isPending;
 
   return (
     <ScreenContainer header={<AppHeader title="Create account" onBack={goBack} />}>
@@ -44,26 +60,20 @@ export default function RegisterScreen() {
           autoCapitalize="words"
           autoComplete="name"
           textContentType="name"
-        />
-        <FormTextInput
-          control={control}
-          name="email"
-          label="Email"
-          placeholder="name@example.com"
-          keyboardType="email-address"
-          autoCapitalize="none"
-          autoCorrect={false}
-          autoComplete="email"
-          textContentType="emailAddress"
+          maxLength={120}
+          editable={!busy}
         />
         <FormTextInput
           control={control}
           name="phone"
-          label="Phone number"
-          hint="Indian mobile number, with or without +91."
+          label="Mobile number"
+          prefix="+91"
+          hint="Your 10-digit mobile number. You’ll use it to log in."
           keyboardType="phone-pad"
           autoComplete="tel"
           textContentType="telephoneNumber"
+          maxLength={16}
+          editable={!busy}
         />
         <FormTextInput
           control={control}
@@ -75,6 +85,7 @@ export default function RegisterScreen() {
           autoCorrect={false}
           autoComplete="new-password"
           textContentType="newPassword"
+          editable={!busy}
         />
         <FormTextInput
           control={control}
@@ -86,15 +97,14 @@ export default function RegisterScreen() {
           autoComplete="new-password"
           textContentType="newPassword"
           returnKeyType="done"
+          editable={!busy}
           onSubmitEditing={() => void submit()}
         />
       </View>
 
-      {showUnavailable && (
-        <Notice message="Registration isn’t available yet. Your details were checked on this device only and weren’t sent." />
-      )}
+      {failure && !failure.field && <Notice tone="error" message={failure.message} />}
 
-      <PrimaryButton label="Create account" onPress={() => void submit()} />
+      <PrimaryButton label="Create account" loading={busy} onPress={() => void submit()} />
       <TextLink
         prompt="Already have an account?"
         label="Log in"

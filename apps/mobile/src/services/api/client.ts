@@ -9,8 +9,12 @@ export interface ApiClientOptions {
   origin: string;
   /** The current access token, or null while signed out. */
   getAccessToken?: () => string | null;
-  /** Gets a new access token after a 401, or null when the session has ended. */
-  refreshAccessToken?: () => Promise<string | null>;
+  /**
+   * Gets a usable access token after a 401, or null when the session has ended.
+   * Receives the token that was refused, so that a request that raced a
+   * refresh can reuse the new token instead of rotating again.
+   */
+  refreshAccessToken?: (refusedToken: string) => Promise<string | null>;
   timeoutMs?: number;
 }
 
@@ -40,10 +44,11 @@ export function createApiClient(options: ApiClientOptions): AxiosInstance {
     async (error: unknown) => {
       const config = (error as { config?: RetriableConfig }).config;
       const status = (error as { response?: { status?: number } }).response?.status;
-      const sentToken = !!config?.headers && 'Authorization' in config.headers;
+      const sentToken = readBearer(config);
 
+      // Only a 401 for a request that carried a token can be fixed by a refresh.
       if (status === 401 && sentToken && config && !config[RETRIED] && options.refreshAccessToken) {
-        const token = await options.refreshAccessToken().catch(() => null);
+        const token = await options.refreshAccessToken(sentToken).catch(() => null);
         if (token) {
           const headers = AxiosHeaders.from(config.headers as AxiosHeaders);
           headers.set('Authorization', `Bearer ${token}`);
@@ -56,6 +61,12 @@ export function createApiClient(options: ApiClientOptions): AxiosInstance {
   );
 
   return client;
+}
+
+function readBearer(config: AxiosRequestConfig | undefined): string | null {
+  if (!config?.headers) return null;
+  const value = AxiosHeaders.from(config.headers as AxiosHeaders).get('Authorization');
+  return typeof value === 'string' && value.startsWith('Bearer ') ? value.slice('Bearer '.length) : null;
 }
 
 let authClient: AxiosInstance | undefined;

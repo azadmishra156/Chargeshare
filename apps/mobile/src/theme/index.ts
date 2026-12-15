@@ -17,9 +17,10 @@ export const colors = {
   borderStrong: '#8290A3',
 
   danger: '#B42318',
+  dangerSoft: '#FDECEA',
 } as const;
 
-export const spacing = { sm: 8, md: 12, lg: 16, xl: 24 } as const;
+export const spacing = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24 } as const;
 
 export const radius = { md: 12, lg: 16, xl: 24 } as const;
 

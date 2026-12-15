@@ -133,3 +133,33 @@ it('never puts the sent token into an error', async () => {
   expect(visible).not.toContain('refresh-1');
   expect(Object.values(error as object)).not.toContainEqual(expect.objectContaining({ config: expect.anything() }));
 });
+
+it('does not keep the result of a refresh that a sign-out overtook', async () => {
+  const { session, stored, requests } = setUp(rotatingApi());
+
+  const refreshing = session.refresh();
+  await session.signOut();
+  await refreshing;
+
+  expect(stored()).toBeNull();
+  expect(session.getAccessToken()).toBeNull();
+  // The logout used the token the refresh was spending, which ends the whole family.
+  expect(requests.map((request) => request.path)).toEqual(['/auth/native/refresh', '/auth/native/logout']);
+});
+
+it('answers a late 401 with the newer access token instead of rotating again', async () => {
+  const { session, requests } = setUp(rotatingApi());
+  await session.start({ accessToken: 'access-1', refreshToken: 'refresh-1' });
+  await session.refresh('access-1');
+
+  expect(await session.refresh('access-1')).toBe('access-2');
+  expect(requests).toHaveLength(1);
+});
+
+it('rotates when the refused token is the current one', async () => {
+  const { session, requests } = setUp(rotatingApi());
+  await session.start({ accessToken: 'access-1', refreshToken: 'refresh-1' });
+
+  expect(await session.refresh('access-1')).toBe('access-2');
+  expect(requests).toHaveLength(1);
+});

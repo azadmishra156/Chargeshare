@@ -21,6 +21,8 @@ export interface AppTextInputProps extends Omit<
   hint?: string;
   /** Hides the text and adds a button to reveal it. */
   isPassword?: boolean;
+  /** Fixed text in front of the value, such as a country code. Not part of the value. */
+  prefix?: string;
   ref?: Ref<TextInputInstance>;
 }
 
@@ -29,6 +31,7 @@ export function AppTextInput({
   error,
   hint,
   isPassword = false,
+  prefix,
   onFocus,
   onBlur,
   ref,
@@ -42,6 +45,11 @@ export function AppTextInput({
       <Text style={styles.label}>{label}</Text>
 
       <View style={[styles.field, isFocused && styles.fieldFocused, !!error && styles.fieldError]}>
+        {prefix && (
+          <Text importantForAccessibility="no" accessibilityElementsHidden style={styles.prefix}>
+            {prefix}
+          </Text>
+        )}
         <TextInput
           {...inputProps}
           ref={ref}
@@ -57,7 +65,7 @@ export function AppTextInput({
             setIsFocused(false);
             onBlur?.(event);
           }}
-          style={styles.input}
+          style={[styles.input, !!prefix && styles.inputAfterPrefix]}
         />
         {isPassword && (
           <Pressable
@@ -100,6 +108,13 @@ const styles = StyleSheet.create({
   },
   fieldFocused: { borderColor: colors.primary },
   fieldError: { borderColor: colors.danger },
+  prefix: {
+    paddingLeft: spacing.lg,
+    paddingRight: spacing.xs,
+    fontSize: typography.body.fontSize,
+    fontWeight: '600',
+    color: colors.text,
+  },
   input: {
     flex: 1,
     paddingHorizontal: spacing.lg,
@@ -113,6 +128,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  inputAfterPrefix: { paddingLeft: 0 },
   error: { ...typography.caption, color: colors.danger },
   hint: { ...typography.caption, color: colors.textSecondary },
 });

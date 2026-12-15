@@ -12,14 +12,17 @@ import type { NativeTokens } from './types';
  */
 export interface AuthSession {
   getAccessToken(): string | null;
-  /** Keeps the tokens of a successful login or registration. */
+  /** Keeps the tokens of a successful login. */
   start(tokens: NativeTokens): Promise<void>;
   /**
-   * Exchanges the stored refresh token for new tokens. Concurrent callers
-   * share one request, because the API ends the session when a token is reused.
-   * Resolves to null when there is no valid session any more.
+   * Returns a usable access token, rotating the stored refresh token when
+   * needed. Concurrent callers share one request, because the API ends the
+   * session when a token is reused. When `refusedToken` is given and a newer
+   * access token is already in memory, that one is returned without a request.
+   * Resolves to null when there is no valid session any more; throws an
+   * ApiError when the API cannot be reached and the session may still be valid.
    */
-  refresh(): Promise<string | null>;
+  refresh(refusedToken?: string): Promise<string | null>;
   /** Forgets the tokens on this device, then ends them on the server if it can. */
   signOut(): Promise<void>;
   /** Called whenever the session ends, so that the app can show the login. */
@@ -33,15 +36,22 @@ const REJECTED = new Set([400, 401, 403]);
 export function createAuthSession(client: AxiosInstance, storage: RefreshTokenStorage): AuthSession {
   let accessToken: string | null = null;
   let pending: Promise<string | null> | undefined;
+  /**
+   * Bumped by every login and sign-out. A refresh that started before one of
+   * them must not write its result over the newer state.
+   */
+  let generation = 0;
   const listeners = new Set<() => void>();
 
   async function endLocally(): Promise<void> {
+    generation += 1;
     accessToken = null;
     await storage.clear().catch(() => undefined);
     listeners.forEach((listener) => listener());
   }
 
   async function rotate(): Promise<string | null> {
+    const started = generation;
     const stored = await storage.get();
     if (!stored) {
       accessToken = null;
@@ -53,6 +63,7 @@ export function createAuthSession(client: AxiosInstance, storage: RefreshTokenSt
       tokens = (await client.post<NativeTokens>('/auth/native/refresh', { refreshToken: stored })).data;
     } catch (error) {
       const failure = toApiError(error);
+      if (started !== generation) return accessToken;
       if (failure.status !== undefined && REJECTED.has(failure.status)) {
         await endLocally();
         return null;
@@ -60,6 +71,9 @@ export function createAuthSession(client: AxiosInstance, storage: RefreshTokenSt
       // Offline or a server error: the stored token may still be valid.
       throw failure;
     }
+
+    // Signed out (or in again) while the request was running: drop the result.
+    if (started !== generation) return accessToken;
 
     try {
       // The old token is now spent, so the new one must replace it.
@@ -76,11 +90,15 @@ export function createAuthSession(client: AxiosInstance, storage: RefreshTokenSt
     getAccessToken: () => accessToken,
 
     async start(tokens) {
+      generation += 1;
       await storage.set(tokens.refreshToken);
       accessToken = tokens.accessToken;
     },
 
-    refresh() {
+    refresh(refusedToken) {
+      if (!pending && refusedToken && accessToken && accessToken !== refusedToken) {
+        return Promise.resolve(accessToken);
+      }
       pending ??= rotate().finally(() => {
         pending = undefined;
       });
@@ -91,7 +109,8 @@ export function createAuthSession(client: AxiosInstance, storage: RefreshTokenSt
       const stored = await storage.get().catch(() => null);
       await endLocally();
       if (stored) {
-        // Best effort: the token is already gone from this device.
+        // Best effort: the token is already gone from this device. Any token
+        // of the family, even one a running refresh just spent, ends it all.
         await client.post('/auth/native/logout', { refreshToken: stored }).catch(() => undefined);
       }
     },
