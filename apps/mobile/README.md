@@ -1,6 +1,6 @@
 # ChargeShare driver app
 
-Expo SDK 58 / React Native app for EV drivers. Milestone 9.1 is the foundation: startup, welcome, login and registration screens, and the session layer for signing in. The screens check the form on the device and then say that login and registration are not available yet; M9.2 connects them to `src/services/auth`.
+Expo SDK 58 / React Native app for EV drivers. Milestone 9.1 laid the foundation (startup, welcome, login and registration screens, session layer); Milestone 9.2 connected them to the API: registration, phone and password login, session restore at startup, protected driver screens, the driver profile and logout. The API contract is in [docs/NATIVE_AUTH.md](../../docs/NATIVE_AUTH.md).
 
 ## Run it
 
@@ -12,7 +12,7 @@ Copy-Item apps/mobile/.env.example apps/mobile/.env.development.local
 corepack pnpm dev:mobile
 ```
 
-Scan the QR code with Expo Go for SDK 58, or press `a` for an Android emulator or `i` for an iOS simulator (macOS only). The screens of this milestone also open without an API URL; the terminal then shows a warning.
+Scan the QR code with Expo Go for SDK 58, or press `a` for an Android emulator or `i` for an iOS simulator (macOS only). The welcome, login and registration screens also open without an API URL (the terminal then shows a warning), but logging in needs the API.
 
 ## API address
 
@@ -45,14 +45,18 @@ After changing a variable, reload the app. If the old value stays, start with `c
 | `app/` | Routes only (Expo Router). `(auth)` holds welcome, login and registration; `(driver)` is for signed-in screens |
 | `src/components/` | Reusable UI. Screens use these and the tokens in `src/theme/` |
 | `src/services/api/` | `api.get/post/patch/delete`, and `ApiError` for every failure |
-| `src/services/auth/` | `login`, `register`, `signOut` and the session: refresh token in SecureStore, access token in memory |
+| `src/services/auth/` | The session (refresh token in SecureStore, access token in memory), `register`, and `driver-auth.ts`: sign-in, restore and sign-out for the app |
+| `src/services/profile.ts` | The signed-in driver's profile (`GET /v1/users/me`) as a TanStack query |
 | `src/lib/` | Environment and TanStack Query configuration |
-| `src/store/` | Zustand, only for state that the device owns |
+| `src/store/` | Zustand, only for state that the device owns, such as the auth status (never tokens) |
 | `src/hooks/`, `src/utils/`, `src/types/`, `src/constants/` | Shared helpers |
 
 - Data from the API belongs in TanStack Query, never in Zustand. Tokens belong to the auth session only: never put them in Zustand, AsyncStorage, logs or error messages.
 - The app uses the native auth routes (`/v1/auth/native/...`). Each refresh rotates the refresh token; the session sends one refresh at a time and stores the new token before using it, because reusing an old token ends the session. A request that gets a 401 is repeated once after a refresh.
-- `(driver)` has **no access control yet**. M9.2 adds it in `app/(driver)/_layout.tsx`.
+- Access: `app/_layout.tsx` opens `(driver)` only while the auth status is `signedIn` and `(auth)` only while it is not (Expo Router `Stack.Protected`); `app/(driver)/_layout.tsx` checks again. The API authorizes every request on its own.
+- Startup: `index` waits while the saved refresh token is exchanged. A refused token is deleted and the welcome screen opens; when the API cannot be reached, the token is kept and the app offers to try again.
+- Registration does not sign in: the session the API opens for the new account is revoked at once, and the driver is sent to the login screen.
+- Logout clears the device first (tokens, cached queries), then revokes the session family on the server. If the server cannot be reached, the device is still signed out.
 - Tests live in `__tests__` folders outside `app/`, and their names end in `-test.ts` or `-test.tsx`.
 
 ## Checks

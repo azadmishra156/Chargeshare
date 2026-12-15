@@ -9,7 +9,7 @@ const ORIGIN = 'https://api.example.test';
 function setUp(
   adapter: AxiosAdapter,
   token: string | null = null,
-  refreshAccessToken?: () => Promise<string | null>,
+  refreshAccessToken?: (refusedToken: string) => Promise<string | null>,
 ) {
   const spy = jest.fn(adapter);
   const client = createApiClient({ origin: ORIGIN, getAccessToken: () => token, refreshAccessToken });
@@ -76,11 +76,12 @@ describe('after a 401', () => {
   };
 
   it('repeats the request once with a refreshed token', async () => {
-    const refresh = jest.fn(async () => 'new-token');
+    const refresh = jest.fn(async (_refused: string) => 'new-token');
     const { client, spy } = setUp(unauthorizedOnce(), 'old-token', refresh);
 
     await expect(client.get('/vehicles')).resolves.toMatchObject({ status: 200 });
     expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledWith('old-token');
     expect(spy.mock.calls[1]![0].headers.get('Authorization')).toBe('Bearer new-token');
   });
 
@@ -92,7 +93,7 @@ describe('after a 401', () => {
   });
 
   it('does not refresh twice for one request', async () => {
-    const refresh = jest.fn(async () => 'new-token');
+    const refresh = jest.fn(async (_refused: string) => 'new-token');
     const { client, spy } = setUp(answer(401, {}), 'old-token', refresh);
 
     await expect(client.get('/vehicles')).rejects.toMatchObject({ status: 401 });
@@ -101,7 +102,7 @@ describe('after a 401', () => {
   });
 
   it('does not refresh for a request sent without a token', async () => {
-    const refresh = jest.fn(async () => 'new-token');
+    const refresh = jest.fn(async (_refused: string) => 'new-token');
     const { client } = setUp(answer(401, {}), null, refresh);
 
     await expect(client.get('/vehicles')).rejects.toMatchObject({ status: 401 });

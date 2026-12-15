@@ -22,6 +22,14 @@ export function createQueryClient(): QueryClient {
   });
 }
 
+let shared: QueryClient | undefined;
+
+/** The app's one query cache. The auth flow clears it when a driver signs out. */
+export function getQueryClient(): QueryClient {
+  shared ??= createQueryClient();
+  return shared;
+}
+
 /** Refetches stale queries when the app returns to the foreground. */
 export function connectQueryFocusToAppState(): () => void {
   const subscription = AppState.addEventListener('change', (state) => {

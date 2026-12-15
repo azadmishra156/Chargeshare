@@ -3,21 +3,28 @@ import * as Font from 'expo-font';
 import { useEffect } from 'react';
 
 import { warnAboutEnvironment } from '@/lib/env';
+import { restoreDriverSession } from '@/services/auth/driver-auth';
 import { useAppStore } from '@/store/app-store';
 
-/** Work that must finish before the first screen. M9.2 restores the session here. */
+async function loadFonts(): Promise<void> {
+  try {
+    await Font.loadAsync({ Ionicons });
+  } catch (error) {
+    // Missing icons must not keep the driver out of the app.
+    console.warn('The icon font could not be loaded.', error);
+  }
+}
+
+/** Work that must finish before the first screen: fonts, and the saved session. */
 async function runStartupTasks(): Promise<void> {
   warnAboutEnvironment();
-  await Font.loadAsync({ Ionicons });
+  await Promise.all([loadFonts(), restoreDriverSession()]);
 }
 
 export function useAppStartup(): void {
   const markReady = useAppStore((state) => state.markReady);
 
   useEffect(() => {
-    runStartupTasks()
-      // Missing icons must not keep the driver out of the app.
-      .catch((error: unknown) => console.warn('A startup task failed.', error))
-      .finally(markReady);
+    void runStartupTasks().finally(markReady);
   }, [markReady]);
 }
