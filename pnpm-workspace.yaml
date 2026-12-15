@@ -5,6 +5,7 @@ packages:
 allowBuilds:
   "@prisma/client": true
   "@prisma/engines": true
+  "@parcel/watcher": false
   argon2: true
   esbuild: true
   msgpackr-extract: false
