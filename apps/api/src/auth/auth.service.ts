@@ -1,11 +1,11 @@
 import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { UserRole } from '@prisma/client';
+import { AuthClientType, UserRole } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import type { AccessTokenPayload, PublicUser } from './auth.types.js';
+import type { AccessTokenPayload, IssuedTokens, PublicUser } from './auth.types.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -30,7 +30,10 @@ export class AuthService {
     private readonly config: ConfigService,
   ) {}
 
-  async register(dto: RegisterDto): Promise<{ user: PublicUser; accessToken: string; refreshToken: string }> {
+  async register(
+    dto: RegisterDto,
+    clientType: AuthClientType,
+  ): Promise<{ user: PublicUser } & IssuedTokens> {
     if (dto.role === UserRole.ADMIN) throw new UnauthorizedException('Admin registration is not available');
     const passwordHash = await argon2.hash(dto.password, argonOptions);
     try {
@@ -43,7 +46,7 @@ export class AuthService {
           roles: [dto.role === UserRole.HOST ? UserRole.HOST : UserRole.DRIVER],
         },
       });
-      const tokens = await this.createSessionAndTokens(user);
+      const tokens = await this.createSessionAndTokens(user, clientType);
       return { user: this.toPublicUser(user), ...tokens };
     } catch (error: unknown) {
       if (this.isUniqueConstraint(error)) throw new ConflictException('An account with those details already exists');
@@ -51,29 +54,27 @@ export class AuthService {
     }
   }
 
-  async login(dto: LoginDto): Promise<{ user: PublicUser; accessToken: string; refreshToken: string }> {
+  async login(dto: LoginDto, clientType: AuthClientType): Promise<{ user: PublicUser } & IssuedTokens> {
     const user = await this.prisma.user.findUnique({ where: { phone: dto.phone } }) as UserWithPassword | null;
     if (!user || !(await argon2.verify(user.passwordHash, dto.password))) {
       throw new UnauthorizedException('Invalid phone number or password');
     }
-    const tokens = await this.createSessionAndTokens(user);
+    const tokens = await this.createSessionAndTokens(user, clientType);
     return { user: this.toPublicUser(user), ...tokens };
   }
 
-  async refresh(rawToken: string): Promise<{ accessToken: string; refreshToken: string }> {
-    const { id, secret } = this.parseRefreshToken(rawToken);
-    const session = await this.prisma.authSession.findUnique({
-      where: { id },
-      include: { user: true },
-    });
-if (!session || !(await argon2.verify(session.refreshTokenHash, secret))) {
-  throw new UnauthorizedException('Invalid refresh token');
-}
+  /**
+   * Rotates a refresh token. A token of the other client type is rejected
+   * without touching its family, so the web and native flows stay apart.
+   * Presenting a token that was already rotated or revoked ends its family.
+   */
+  async refresh(rawToken: string, clientType: AuthClientType): Promise<IssuedTokens> {
+    const session = await this.findSessionByToken(rawToken, clientType);
     if (session.revokedAt || session.expiresAt <= new Date()) {
       await this.revokeFamily(session.familyId);
       throw new UnauthorizedException('Refresh token is no longer active');
     }
-    const rotated = await this.createRefreshSession(session.userId, session.familyId);
+    const rotated = await this.createRefreshSession(session.userId, session.familyId, clientType);
     const revoked = await this.prisma.authSession.updateMany({
       where: { id: session.id, revokedAt: null },
       data: { revokedAt: new Date(), replacedBySessionId: rotated.id, lastUsedAt: new Date() },
@@ -88,20 +89,48 @@ if (!session || !(await argon2.verify(session.refreshTokenHash, secret))) {
     };
   }
 
+  /** Ends the whole family of the session behind an access token. */
   async logout(sessionId: string): Promise<void> {
-    await this.prisma.authSession.updateMany({ where: { id: sessionId, revokedAt: null }, data: { revokedAt: new Date() } });
+    const session = await this.prisma.authSession.findUnique({ where: { id: sessionId }, select: { familyId: true } });
+    if (session) await this.revokeFamily(session.familyId);
   }
 
-  private async createSessionAndTokens(user: Omit<UserWithPassword, 'passwordHash'>): Promise<{ accessToken: string; refreshToken: string }> {
-    const session = await this.createRefreshSession(user.id, randomUUID());
+  /** Native logout proves possession of a refresh token of the family, even a rotated one. */
+  async logoutWithRefreshToken(rawToken: string, clientType: AuthClientType): Promise<void> {
+    const session = await this.findSessionByToken(rawToken, clientType);
+    await this.revokeFamily(session.familyId);
+  }
+
+  /** A session whose hash matches the token. Its state is left to the caller. */
+  private async findSessionByToken(rawToken: string, clientType: AuthClientType) {
+    const { id, secret } = this.parseRefreshToken(rawToken);
+    const session = await this.prisma.authSession.findUnique({
+      where: { id },
+      include: { user: true },
+    });
+    if (!session || session.clientType !== clientType || !(await argon2.verify(session.refreshTokenHash, secret))) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+    return session;
+  }
+
+  private async createSessionAndTokens(
+    user: Omit<UserWithPassword, 'passwordHash'>,
+    clientType: AuthClientType,
+  ): Promise<IssuedTokens> {
+    const session = await this.createRefreshSession(user.id, randomUUID(), clientType);
     return { refreshToken: session.rawToken, accessToken: await this.signAccessToken(user, session.id) };
   }
 
-  private async createRefreshSession(userId: string, familyId: string): Promise<{ id: string; rawToken: string }> {
+  private async createRefreshSession(
+    userId: string,
+    familyId: string,
+    clientType: AuthClientType,
+  ): Promise<{ id: string; rawToken: string }> {
     const id = randomUUID();
     const secret = randomBytes(48).toString('base64url');
     await this.prisma.authSession.create({
-      data: { id, userId, familyId, refreshTokenHash: await argon2.hash(secret, argonOptions), expiresAt: this.refreshExpiry() },
+      data: { id, userId, familyId, clientType, refreshTokenHash: await argon2.hash(secret, argonOptions), expiresAt: this.refreshExpiry() },
     });
     return { id, rawToken: `${id}.${secret}` };
   }

@@ -5,7 +5,7 @@ India-focused peer-to-peer EV car charging marketplace. The monorepo contains th
 ## Workspace layout
 
 - `apps/api` — NestJS API and Prisma database layer
-- `apps/mobile` — planned Expo / React Native client
+- `apps/mobile` — Expo / React Native driver app; see [its README](apps/mobile/README.md)
 - `apps/web` — planned Next.js client
 - `packages` — planned shared UI, types, and configuration packages
 - `infra` — local service configuration
@@ -132,3 +132,17 @@ Each request schedules a BullMQ job (queue `scheduled-booking-expiry`) with a de
 ## Tests
 
 Tests never use the development database. The Vitest setup adds `_test` to the database name in `DATABASE_URL` and uses Redis database 1; set `TEST_DATABASE_URL` or `TEST_REDIS_URL` to override this. Create the `chargeshare_test` database once, and apply new migrations to it with `prisma migrate deploy` and `DATABASE_URL` pointing at it. Then run `pnpm test`.
+
+## Authentication
+
+Accounts are identified by an Indian mobile number in E.164 form (`+919876543210`) and a password. Browsers and the native app use separate routes. A refresh token only works on the routes of the client type that received it; a token of the other type returns `401` and leaves its session untouched.
+
+| Route | Browser (`/v1/auth/...`) | Native app (`/v1/auth/native/...`) |
+| --- | --- | --- |
+| `POST register`, `POST login` | Refresh token in an httpOnly cookie | Refresh token in the body |
+| `POST refresh` | From the cookie, or `refreshToken` in the body | `refreshToken` in the body only; cookies are ignored |
+| `POST logout` | Needs the access token | Needs `refreshToken` in the body, so it also works after the access token expired |
+
+Responses with tokens are never cached. The database keeps only an Argon2id hash of each refresh token.
+
+Every refresh rotates the token: the old one stops working and the new one must replace it. Presenting a token that was already rotated or revoked ends its whole family, on the assumption that it was stolen. Logout also ends the whole family. A native client must therefore send one refresh at a time, and store the new token before using it. Login, registration and refresh share their rate limits between both client types.

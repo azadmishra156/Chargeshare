@@ -22,3 +22,9 @@ export interface PublicUser {
   createdAt: Date;
   updatedAt: Date;
 }
+
+/** What login, registration and refresh produce. Controllers decide how the refresh token travels. */
+export interface IssuedTokens {
+  accessToken: string;
+  refreshToken: string;
+}
