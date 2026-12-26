@@ -166,27 +166,27 @@ export class StorageService implements OnModuleDestroy {
     }
   }
 
-async deleteObject(storageKey: string): Promise<void> {
-  if (
-    !storageKey ||
-    !storageKey.startsWith('host-verification/') ||
-    storageKey.includes('..') ||
-    storageKey.startsWith('/')
-  ) {
-    throw new InternalServerErrorException(
-      'Invalid verification document storage key',
+  async deleteObject(storageKey: string): Promise<void> {
+    if (
+      !storageKey ||
+      !storageKey.startsWith('host-verification/') ||
+      storageKey.includes('..') ||
+      storageKey.startsWith('/')
+    ) {
+      throw new InternalServerErrorException(
+        'Invalid verification document storage key',
+      );
+    }
+
+    const { client, bucket } = this.getStorageClient();
+
+    await client.send(
+      new DeleteObjectCommand({
+        Bucket: bucket,
+        Key: storageKey,
+      }),
     );
   }
-
-  const { client, bucket } = this.getStorageClient();
-
-  await client.send(
-    new DeleteObjectCommand({
-      Bucket: bucket,
-      Key: storageKey,
-    }),
-  );
-}
   onModuleDestroy(): void {
     this.client?.destroy();
     this.client = null;

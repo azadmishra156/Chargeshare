@@ -9,7 +9,8 @@ export default defineConfig({
     hookTimeout: 30_000,
 
     // On Windows with Node 24, worker threads intermittently crash the whole run
-    // with exit code 3221226505 or 3221225477 and no summary. Processes don't.
+    // with exit code 3221226505 or 3221225477 and no summary. Processes are used
+    // for the test files instead.
     pool: 'forks',
     // Suites share one test database, so files must not run at the same time.
     maxWorkers: 1,
