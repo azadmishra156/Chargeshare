@@ -1,9 +1,11 @@
 import { getQueryClient } from '@/lib/query-client';
 import { api } from '@/services/api';
+import { getAuthClient } from '@/services/api/client';
 import { profileQueryKey } from '@/services/profile';
 import { useAuthStore } from '@/store/auth-store';
 import { installFakeApi, type FakeApi } from '@/test-utils/fake-api';
 import { memoryTokenStorage } from '@/test-utils/memory-token-storage';
+import * as realtime from '@/services/realtime';
 
 import { getAuthSession, register, resetAuthSessionForTests } from '..';
 import {
@@ -21,6 +23,18 @@ jest.mock('@/services/auth/refresh-token-storage', () => ({
 const PHONE = '+919876543210';
 const PASSWORD = 'long enough password';
 
+const mockSockets: { connected: boolean; active: boolean; connect: jest.Mock; disconnect: jest.Mock; removeAllListeners: jest.Mock }[] = [];
+jest.mock('socket.io-client', () => ({ io: () => {
+  const socket = {
+    connected: false, active: false,
+    connect: jest.fn(() => { socket.connected = true; socket.active = true; }),
+    disconnect: jest.fn(() => { socket.connected = false; socket.active = false; }),
+    removeAllListeners: jest.fn(),
+  };
+  mockSockets.push(socket);
+  return socket;
+} }));
+
 let fake: FakeApi;
 
 beforeAll(() => {
@@ -28,6 +42,8 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  realtime.disconnectDriverSocket();
+  mockSockets.length = 0;
   fake = installFakeApi();
   memoryTokenStorage.reset();
   resetAuthSessionForTests();
@@ -60,6 +76,104 @@ describe('registration', () => {
 });
 
 describe('signInDriver', () => {
+  it('cleans production cache and driver state before the winning overlapping login, discarding delayed A responses', async () => {
+    fake.addDriver(PHONE, PASSWORD);
+    fake.addDriver('+919876543211', PASSWORD);
+    fake.addDriver('+919876543212', PASSWORD);
+    await signInDriver(PHONE, PASSWORD);
+    getQueryClient().setQueryData(['private-A'], { owner: 'A' });
+    realtime.getDriverSocket();
+    const oldSocket = mockSockets[0]!;
+    expect(oldSocket.connected).toBe(true);
+    const disconnect = jest.spyOn(realtime, 'disconnectDriverSocket');
+    let releaseRequest!: () => void;
+    const requestGate = new Promise<void>((resolve) => { releaseRequest = resolve; });
+    const authClient = getAuthClient();
+    // The API request is sent under A and resolves only after C has signed in.
+    const originalAdapter = fake.adapter;
+    const adapter = jest.spyOn(fake, 'adapter').mockImplementation(async (config) => {
+      if (config.url === '/delayed-A') { await requestGate; return { data: { owner: 'A' }, status: 200, statusText: '', headers: {}, config }; }
+      return originalAdapter(config);
+    });
+    const delayed = api.get('/delayed-A').catch((error: unknown) => error);
+    let release!: () => void; let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const originalGet = jest.mocked(memoryTokenStorage.get).getMockImplementation()!;
+    jest.mocked(memoryTokenStorage.get).mockImplementationOnce(async () => { entered(); await gate; return originalGet(); });
+    const first = signInDriver('+919876543211', PASSWORD).catch((error: unknown) => error);
+    await started;
+    expect(getQueryClient().getQueryData(['private-A'])).toBeUndefined();
+    expect(useAuthStore.getState().status).toBe('signedOut');
+    expect(disconnect).toHaveBeenCalled();
+    expect(oldSocket.disconnect).toHaveBeenCalledTimes(1);
+    expect(oldSocket.removeAllListeners).toHaveBeenCalledTimes(1);
+    expect(oldSocket.connected).toBe(false);
+    let secondStarted!: () => void;
+    const secondBoundary = new Promise<void>((resolve) => { secondStarted = resolve; });
+    const unsubscribe = getAuthSession().onEnded(secondStarted);
+    const second = signInDriver('+919876543212', PASSWORD);
+    await secondBoundary;
+    release();
+    expect(await first).toEqual(expect.objectContaining({ message: 'Session changed' }));
+    await second;
+    realtime.getDriverSocket();
+    expect(mockSockets).toHaveLength(2);
+    expect(mockSockets[1]).not.toBe(oldSocket);
+    expect(oldSocket.connected).toBe(false);
+    expect(mockSockets[1]!.connected).toBe(true);
+    releaseRequest();
+    expect(await delayed).toMatchObject({ kind: 'unknown' });
+    expect(getQueryClient().getQueryData(profileQueryKey)).toMatchObject({ phone: '+919876543212' });
+    expect(useAuthStore.getState().status).toBe('signedIn');
+    expect(getQueryClient().getQueryData(['private-A'])).toBeUndefined();
+    unsubscribe(); adapter.mockRestore(); disconnect.mockRestore();
+    void authClient;
+  });
+  it('persists the revocation when a superseded login cannot reach logout', async () => {
+    fake.addDriver(PHONE, PASSWORD);
+    fake.override((request) => request.path === '/auth/native/logout' ? { status: 500 } : undefined);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const client = getAuthClient();
+    const original = client.post.bind(client);
+    const spy = jest.spyOn(client, 'post').mockImplementation(async (path, data, config) => {
+      if (path === '/auth/native/login') { entered(); await gate; }
+      return original(path, data, config);
+    });
+    const signingIn = signInDriver(PHONE, PASSWORD);
+    await started;
+    await signOutDriver();
+    release();
+    await expect(signingIn).rejects.toThrow('Session changed');
+    expect(await memoryTokenStorage.getLogoutIntents()).toContain('refresh-1');
+    spy.mockRestore();
+  });
+
+  it('rejects a delayed login response after logout and revokes its newly issued session', async () => {
+    fake.addDriver(PHONE, PASSWORD);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const client = getAuthClient();
+    const original = client.post.bind(client);
+    const spy = jest.spyOn(client, 'post').mockImplementation(async (path, data, config) => {
+      if (path === '/auth/native/login') { entered(); await gate; }
+      return original(path, data, config);
+    });
+    const signingIn = signInDriver(PHONE, PASSWORD);
+    await started;
+    await signOutDriver();
+    release();
+    await expect(signingIn).rejects.toThrow('Session changed');
+    expect(fake.calls('POST', '/auth/native/logout')).toHaveLength(1);
+    expect(fake.isFamilyRevoked('refresh-1')).toBe(true);
+    expect(useAuthStore.getState().status).toBe('signedOut');
+    spy.mockRestore();
+  });
   it('stores the refresh token, keeps the access token in memory and loads the profile', async () => {
     fake.addDriver(PHONE, PASSWORD);
 
@@ -109,6 +223,25 @@ describe('signInDriver', () => {
 });
 
 describe('restoreDriverSession', () => {
+  it('restores the new account without waiting for an older revocation to finish', async () => {
+    fake.addDriver(PHONE, PASSWORD);
+    memoryTokenStorage.reset(fake.sessionFor(PHONE).refreshToken);
+    await memoryTokenStorage.setLogoutIntents(['old-family']);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const client = getAuthClient();
+    const original = client.post.bind(client);
+    const spy = jest.spyOn(client, 'post').mockImplementation(async (path, data, config) => {
+      if (path === '/auth/native/logout') { await gate; throw new Error('offline'); }
+      return original(path, data, config);
+    });
+    await restoreDriverSession();
+    expect(useAuthStore.getState().status).toBe('signedIn');
+    expect(memoryTokenStorage.peek()).toBe('refresh-2');
+    release();
+    spy.mockRestore();
+  });
+
   it('signs in again with the saved refresh token and saves the rotated one', async () => {
     fake.addDriver(PHONE, PASSWORD);
     memoryTokenStorage.reset(fake.sessionFor(PHONE).refreshToken);
@@ -192,7 +325,7 @@ describe('requests after sign-in', () => {
     expect(fake.isFamilyRevoked('refresh-2')).toBe(false);
   });
 
-  it('reuse a newer access token for a request that raced the refresh', async () => {
+  it('rotates an opaque replacement token whose expiry cannot be verified', async () => {
     fake.expireAccessTokens();
     await api.get('/users/me');
     fake.requests.length = 0;
@@ -200,7 +333,16 @@ describe('requests after sign-in', () => {
     // A request that was sent with the old token and answered late.
     await getAuthSession().refresh('access-1');
 
-    expect(fake.calls('POST', '/auth/native/refresh')).toHaveLength(0);
+    expect(fake.calls('POST', '/auth/native/refresh')).toHaveLength(1);
+  });
+
+  it('rotates before retrying a delayed 401 when the replacement token is opaque', async () => {
+    fake.expireAccessTokens();
+    await api.get('/users/me');
+    fake.requests.length = 0;
+    await expect(api.get('/users/me', { headers: { Authorization: 'Bearer access-1' } })).resolves.toMatchObject({ phone: PHONE });
+    expect(fake.calls('POST', '/auth/native/refresh')).toHaveLength(1);
+    expect(fake.calls('GET', '/users/me').map((request) => request.authorization)).toEqual(['Bearer access-1', 'Bearer access-3']);
   });
 
   it('do not refresh for errors that a refresh cannot fix', async () => {
@@ -216,7 +358,7 @@ describe('requests after sign-in', () => {
       request.path === '/auth/native/refresh' ? { status: 401, data: { message: 'x' } } : undefined,
     );
 
-    await expect(api.get('/users/me')).rejects.toMatchObject({ status: 401 });
+    await expect(api.get('/users/me')).rejects.toMatchObject({ kind: 'unknown' });
 
     expect(fake.calls('POST', '/auth/native/refresh')).toHaveLength(1);
     expect(fake.calls('GET', '/users/me')).toHaveLength(1);
@@ -238,6 +380,47 @@ describe('requests after sign-in', () => {
 });
 
 describe('signOutDriver', () => {
+  it('shows logout as pending until the secure intent and server result are known', async () => {
+    fake.addDriver(PHONE, PASSWORD);
+    await signInDriver(PHONE, PASSWORD);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const setIntents = jest.mocked(memoryTokenStorage.setLogoutIntents);
+    const original = setIntents.getMockImplementation()!;
+    setIntents.mockImplementationOnce(async (tokens) => { entered(); await gate; await original(tokens); });
+    const logout = signOutDriver();
+    await started;
+    expect(useAuthStore.getState().status).toBe('signingOut');
+    expect(getAuthSession().getAccessToken()).toBeNull();
+    release();
+    expect((await logout).persistence).toBe('confirmed');
+    expect(useAuthStore.getState().status).toBe('signedOut');
+  });
+
+  it('does not sign out a new driver when the previous logout response arrives late', async () => {
+    fake.addDriver(PHONE, PASSWORD);
+    fake.addDriver('+919876543211', PASSWORD);
+    await signInDriver(PHONE, PASSWORD);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const client = getAuthClient();
+    const original = client.post.bind(client);
+    const spy = jest.spyOn(client, 'post').mockImplementation(async (path, data, config) => {
+      if (path === '/auth/native/logout') { entered(); await gate; }
+      return original(path, data, config);
+    });
+    const oldLogout = signOutDriver();
+    await started;
+    await signInDriver('+919876543211', PASSWORD);
+    release(); await oldLogout;
+    expect(useAuthStore.getState().status).toBe('signedIn');
+    expect(getAuthSession().getAccessToken()).not.toBeNull();
+    spy.mockRestore();
+  });
   it('ends the session on the server and clears tokens and cached data', async () => {
     fake.addDriver(PHONE, PASSWORD);
     await signInDriver(PHONE, PASSWORD);

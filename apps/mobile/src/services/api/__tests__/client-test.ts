@@ -70,6 +70,46 @@ describe('requests', () => {
 });
 
 describe('after a 401', () => {
+  it('captures the original session before a synchronous account switch', async () => {
+    let generation = 1;
+    let token = 'account-A';
+    const seen: string[] = [];
+    const adapter: AxiosAdapter = async (config) => {
+      seen.push(String(config.headers.get('Authorization')));
+      return { data: {}, status: 200, statusText: '', headers: {}, config };
+    };
+    const client = createApiClient({ origin: ORIGIN, getAccessToken: () => token, getSessionGeneration: () => generation });
+    client.defaults.adapter = adapter;
+    const request = client.post('/vehicles', { model: 'A data' });
+    generation += 1; token = 'account-B';
+    await expect(request).rejects.toBeDefined();
+    expect(seen).toEqual(['Bearer account-A']);
+  });
+
+  it.each(['GET', 'POST'])('never retries an old account’s delayed %s under a new account', async (method) => {
+    let generation = 1;
+    let token = 'account-A';
+    let release!: () => void;
+    let started!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const sent = new Promise<void>((resolve) => { started = resolve; });
+    const refresh = jest.fn(async () => 'account-B');
+    const adapter = jest.fn<ReturnType<AxiosAdapter>, Parameters<AxiosAdapter>>(async (config) => {
+      started(); await gate;
+      const response = { data: {}, status: 401, statusText: '', headers: {}, config };
+      throw new AxiosError('failed', AxiosError.ERR_BAD_REQUEST, config, null, response);
+    });
+    const client = createApiClient({ origin: ORIGIN, getAccessToken: () => token, getSessionGeneration: () => generation, refreshAccessToken: refresh });
+    client.defaults.adapter = adapter;
+    const request = client.request({ method, url: '/vehicles', data: method === 'POST' ? { model: 'old-account-data' } : undefined });
+    await sent;
+    generation += 2; token = 'account-B';
+    release();
+    await expect(request).rejects.toBeDefined();
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   const unauthorizedOnce = (): AxiosAdapter => {
     let calls = 0;
     return async (config) => (calls++ === 0 ? answer(401, { message: 'expired' })(config) : succeed(config));
@@ -81,7 +121,7 @@ describe('after a 401', () => {
 
     await expect(client.get('/vehicles')).resolves.toMatchObject({ status: 200 });
     expect(refresh).toHaveBeenCalledTimes(1);
-    expect(refresh).toHaveBeenCalledWith('old-token');
+    expect(refresh).toHaveBeenCalledWith('old-token', undefined);
     expect(spy.mock.calls[1]![0].headers.get('Authorization')).toBe('Bearer new-token');
   });
 
@@ -111,6 +151,24 @@ describe('after a 401', () => {
 });
 
 describe('errors', () => {
+  it.each([403, 500, 0])('discards a delayed %s error from a previous session', async (status) => {
+    let generation = 1;
+    let release!: () => void;
+    let sent!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { sent = resolve; });
+    const client = createApiClient({ origin: ORIGIN, getAccessToken: () => 'token', getSessionGeneration: () => generation });
+    client.defaults.adapter = async (config) => {
+      sent(); await gate;
+      if (!status) throw new AxiosError('offline', AxiosError.ERR_NETWORK, config);
+      const response = { data: { message: 'old account information' }, status, statusText: '', headers: {}, config };
+      throw new AxiosError('failed', AxiosError.ERR_BAD_REQUEST, config, null, response);
+    };
+    const request = client.get('/profile');
+    await started; generation += 1; release();
+    await expect(request).rejects.toMatchObject({ kind: 'unknown', status: undefined, details: [] });
+  });
+
   it('keep the status and every validation message', async () => {
     const { client } = setUp(answer(400, { statusCode: 400, message: ['first', 'second'] }));
 

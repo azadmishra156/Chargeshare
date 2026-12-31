@@ -39,6 +39,7 @@ describe('Scheduled booking HTTP flow', () => {
   let vehicleId: string;
   let secondVehicleId: string;
   let chargerId: string;
+  let emergencyPrivacyChargerId: string | undefined;
   const suffix = randomUUID();
   const emails: string[] = [];
 
@@ -118,9 +119,12 @@ describe('Scheduled booking HTTP flow', () => {
     if (prisma) {
       const created = await prisma.reservation.findMany({ where: { chargerId }, select: { id: true } });
       await Promise.all(created.map(({ id }) => queue.remove(`booking-expire-${id}`)));
-      await prisma.reservation.deleteMany({ where: { chargerId } });
+      const testChargerIds = [chargerId, emergencyPrivacyChargerId].filter(
+        (id): id is string => Boolean(id),
+      );
+      await prisma.reservation.deleteMany({ where: { chargerId: { in: testChargerIds } } });
       await prisma.emergencyRequest.deleteMany({ where: { driverId: { in: [driverId, secondDriverId] } } });
-      await prisma.charger.deleteMany({ where: { id: chargerId } });
+      await prisma.charger.deleteMany({ where: { id: { in: testChargerIds } } });
       await prisma.vehicle.deleteMany({ where: { id: { in: [vehicleId, secondVehicleId] } } });
       await prisma.user.deleteMany({ where: { email: { in: emails } } });
     }
@@ -343,7 +347,9 @@ describe('Scheduled booking HTTP flow', () => {
 
     const nearby = async (query: Record<string, unknown>) => {
       const response = await as(driverToken).get('discovery/chargers/nearby')
-        .query({ latitude: 12.9716, longitude: 77.5946, radiusMeters: 500, pageSize: 50, ...query }).expect(200);
+        // Discovery radius is measured from the public rounded marker, which
+        // can be roughly 1 km from the stored charger coordinate.
+        .query({ latitude: 12.9716, longitude: 77.5946, radiusMeters: 1_000, pageSize: 50, ...query }).expect(200);
       return response.body.results.map((row: { id: string }) => row.id);
     };
     expect(await nearby({})).toContain(chargerId);
@@ -481,6 +487,61 @@ describe('Scheduled booking HTTP flow', () => {
     // Once the booking is cancelled the same emergency offer succeeds.
     await as(driverToken).post(`bookings/${body.id}/cancel`).expect(201);
     await as(hostToken).post(`emergency/host/candidates/${candidateId}/accept`).expect(201);
+  });
+
+  it('withholds emergency address and access details until the authorized host accepts', async () => {
+    const emergencyCharger = await prisma.charger.create({
+      data: {
+        hostId, title: 'Emergency Privacy Fixture',
+        addressLine1: '12 Private Lane', locality: 'Ashok Nagar',
+        city: 'Bengaluru', state: 'Karnataka', postalCode: '560001',
+        latitude: 12.9716, longitude: 77.5946, pricePerKwhPaise: 1000,
+        parkingCapacity: 1, status: ChargerStatus.ACTIVE,
+        verification: VerificationStatus.VERIFIED,
+        availabilityConfirmedAt: new Date(), emergencyEnabled: true,
+        vehicleAccessInfo: 'Use the rear gate beside the private garage.',
+        connectors: { create: [{ type: 'CCS_2', maxPowerKw: 50, quantity: 1 }] },
+      },
+    });
+    emergencyPrivacyChargerId = emergencyCharger.id;
+    const expiresAt = new Date(Date.now() + 60_000);
+    const offer = await prisma.emergencyRequest.create({
+      data: {
+        driverId, vehicleId, idempotencyKey: randomUUID(), latitude: 12.9716,
+        longitude: 77.5946, radiusMeters: 1000, candidateLimit: 1,
+        requestedMinutes: 60, expiresAt,
+        candidates: { create: [{
+          chargerId: emergencyCharger.id, hostId, rank: 1, distanceMeters: 1,
+          compatibleConnectors: ['CCS_2'], expiresAt, offeredAt: new Date(),
+          offerExpiresAt: expiresAt,
+        }] },
+      }, include: { candidates: true },
+    });
+    const candidateId = offer.candidates[0]!.id;
+    await prisma.emergencyRequest.update({
+      where: { id: offer.id }, data: { offeredCandidateId: candidateId },
+    });
+
+    const before = await as(driverToken).get(`emergency/requests/${offer.id}`).expect(200);
+    expect(before.body.charger).toBeUndefined();
+    expect(JSON.stringify(before.body)).not.toContain('12 Private Lane');
+    expect(JSON.stringify(before.body)).not.toContain('rear gate beside the private garage');
+
+    await as(otherHostToken)
+      .post(`emergency/host/candidates/${candidateId}/accept`).expect(404);
+    const stillPrivate = await as(driverToken)
+      .get(`emergency/requests/${offer.id}`).expect(200);
+    expect(stillPrivate.body.charger).toBeUndefined();
+    expect(JSON.stringify(stillPrivate.body)).not.toContain('12 Private Lane');
+
+    const accepted = await as(hostToken)
+      .post(`emergency/host/candidates/${candidateId}/accept`);
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(201);
+    const after = await as(driverToken).get(`emergency/requests/${offer.id}`).expect(200);
+    expect(after.body.charger).toMatchObject({
+      addressLine1: '12 Private Lane',
+      vehicleAccessInfo: 'Use the rear gate beside the private garage.',
+    });
   });
 
   it('refuses to delete a vehicle that has bookings', async () => {

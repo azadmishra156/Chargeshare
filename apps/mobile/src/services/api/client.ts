@@ -9,18 +9,18 @@ export interface ApiClientOptions {
   origin: string;
   /** The current access token, or null while signed out. */
   getAccessToken?: () => string | null;
+  getSessionGeneration?: () => number;
   /**
    * Gets a usable access token after a 401, or null when the session has ended.
    * Receives the token that was refused, so that a request that raced a
    * refresh can reuse the new token instead of rotating again.
    */
-  refreshAccessToken?: (refusedToken: string) => Promise<string | null>;
+  refreshAccessToken?: (refusedToken: string, generation?: number) => Promise<string | null>;
   timeoutMs?: number;
 }
 
 /** Marks a request that already had a second try after a refresh. */
-const RETRIED = Symbol('retried');
-type RetriableConfig = AxiosRequestConfig & { [RETRIED]?: boolean };
+type RetriableConfig = AxiosRequestConfig & { __chargeShareRetried?: boolean; __chargeShareGeneration?: number };
 
 export function createApiClient(options: ApiClientOptions): AxiosInstance {
   const client = create({
@@ -32,27 +32,49 @@ export function createApiClient(options: ApiClientOptions): AxiosInstance {
   });
 
   client.interceptors.request.use((config) => {
+    const request = config as typeof config & RetriableConfig;
+    const generation = options.getSessionGeneration?.();
+    if (request.__chargeShareGeneration !== undefined && request.__chargeShareGeneration !== generation) {
+      throw new Error('Session changed');
+    }
     const token = options.getAccessToken?.();
     if (token && !config.headers.has('Authorization')) {
       config.headers.set('Authorization', `Bearer ${token}`);
     }
+    if (config.headers.has('Authorization') && request.__chargeShareGeneration === undefined) {
+      request.__chargeShareGeneration = generation;
+    }
     return config;
-  });
+  }, (error: unknown) => { throw error; }, { synchronous: true });
 
   client.interceptors.response.use(
-    (response) => response,
+    (response) => {
+      const request = response.config as RetriableConfig;
+      if (request.__chargeShareGeneration !== undefined && request.__chargeShareGeneration !== options.getSessionGeneration?.()) {
+        throw toApiError(new Error('Session changed'));
+      }
+      return response;
+    },
     async (error: unknown) => {
       const config = (error as { config?: RetriableConfig }).config;
       const status = (error as { response?: { status?: number } }).response?.status;
       const sentToken = readBearer(config);
 
+      if (config?.__chargeShareGeneration !== undefined && config.__chargeShareGeneration !== options.getSessionGeneration?.()) {
+        throw toApiError(new Error('Session changed'));
+      }
+
       // Only a 401 for a request that carried a token can be fixed by a refresh.
-      if (status === 401 && sentToken && config && !config[RETRIED] && options.refreshAccessToken) {
-        const token = await options.refreshAccessToken(sentToken).catch(() => null);
-        if (token) {
+      if (status === 401 && sentToken && config && !config.__chargeShareRetried && options.refreshAccessToken &&
+          (config.__chargeShareGeneration === undefined || config.__chargeShareGeneration === options.getSessionGeneration?.())) {
+        const token = await options.refreshAccessToken(sentToken, config.__chargeShareGeneration).catch(() => null);
+        if (config.__chargeShareGeneration !== undefined && config.__chargeShareGeneration !== options.getSessionGeneration?.()) {
+          throw toApiError(new Error('Session changed'));
+        }
+        if (token && (config.__chargeShareGeneration === undefined || config.__chargeShareGeneration === options.getSessionGeneration?.())) {
           const headers = AxiosHeaders.from(config.headers as AxiosHeaders);
           headers.set('Authorization', `Bearer ${token}`);
-          const retry: RetriableConfig = { ...config, headers, [RETRIED]: true };
+          const retry: RetriableConfig = { ...config, headers, __chargeShareRetried: true };
           return client.request(retry);
         }
       }

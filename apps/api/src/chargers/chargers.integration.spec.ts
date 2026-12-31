@@ -220,6 +220,32 @@ describe('Host and charger HTTP flow', () => {
       .expect(400);
   });
 
+  it('rejects address-like public titles on create and update with a clear validation error', async () => {
+    const payload = {
+      title: 'EV Charger Near City Mall',
+      addressLine1: '12 Main Street',
+      locality: 'Kothrud', city: 'Pune', state: 'Maharashtra', postalCode: '411038',
+      latitude: 18.5074, longitude: 73.8077, access: 'PRIVATE', powerType: 'AC',
+      pricePerKwhPaise: 1200, parkingCapacity: 1,
+      connectors: [{ type: 'TYPE_2_AC', maxPowerKw: 7.2, quantity: 1 }],
+    };
+    const rejectedCreate = await request(app.getHttpServer())
+      .post('/v1/host/chargers').set('Authorization', `Bearer ${hostToken}`)
+      .send({ ...payload, title: '12 Main Street Charger' }).expect(400);
+    expect(JSON.stringify(rejectedCreate.body)).toContain(
+      'Public charger titles must not include private street addresses.',
+    );
+
+    const created = await request(app.getHttpServer())
+      .post('/v1/host/chargers').set('Authorization', `Bearer ${hostToken}`)
+      .send(payload).expect(201);
+    await request(app.getHttpServer())
+      .patch(`/v1/host/chargers/${created.body.id}`)
+      .set('Authorization', `Bearer ${hostToken}`)
+      .send({ title: 'B-14 MG Rd EV Charger' }).expect(400);
+    await prisma.charger.delete({ where: { id: created.body.id } });
+  });
+
   it('creates, restricts, updates, deactivates, and publishes only verified chargers', async () => {
     const created = await request(app.getHttpServer())
       .post('/v1/host/chargers')

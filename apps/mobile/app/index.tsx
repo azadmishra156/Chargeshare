@@ -17,11 +17,11 @@ export default function StartupScreen() {
   const isReady = useAppStore((state) => state.isReady);
   const status = useAuthStore((state) => state.status);
 
-  if (!isReady || status === 'restoring') {
+  if (!isReady || status === 'restoring' || status === 'signingOut') {
     return (
       <ScreenContainer centered>
         <BrandMark />
-        <LoadingIndicator label="Getting things ready" />
+        <LoadingIndicator label={status === 'signingOut' ? 'Signing out securely' : 'Getting things ready'} />
       </ScreenContainer>
     );
   }

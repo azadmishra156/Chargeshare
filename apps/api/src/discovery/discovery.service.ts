@@ -22,7 +22,10 @@ type NearbyRow = {
   emergencyEnabled: boolean;
   hostName: string | null;
   connectors: unknown;
-  distanceMeters: number;
+  /** Internal ordering/banding distance, measured only from the public map point. */
+  searchDistanceMeters: number;
+  mapLatitude: number;
+  mapLongitude: number;
 };
 
 @Injectable()
@@ -55,7 +58,10 @@ export class DiscoveryService {
       Prisma.sql`c."verification" = 'VERIFIED'::"VerificationStatus"`,
       Prisma.sql`c."availabilityConfirmedAt" IS NOT NULL`,
       Prisma.sql`ST_DWithin(
-        c."location"::geography,
+        ST_SetSRID(ST_MakePoint(
+          ROUND(c."longitude"::numeric, 2)::double precision,
+          ROUND(c."latitude"::numeric, 2)::double precision
+        ), 4326)::geography,
         ST_SetSRID(
           ST_MakePoint(${query.longitude}, ${query.latitude}),
           4326
@@ -132,6 +138,11 @@ export class DiscoveryService {
           c."parkingCapacity",
           c."emergencyEnabled",
           hp."displayName" AS "hostName",
+          -- Every spatial operation below uses this same public approximation.
+          -- Query membership, ranking, and distance bands therefore cannot reveal
+          -- more about a charger than the marker already returned to the client.
+          ROUND(c."latitude"::numeric, 2)::double precision AS "mapLatitude",
+          ROUND(c."longitude"::numeric, 2)::double precision AS "mapLongitude",
           (
             SELECT json_agg(
               json_build_object(
@@ -144,17 +155,20 @@ export class DiscoveryService {
             WHERE cc."chargerId" = c.id
           ) AS connectors,
           ST_DistanceSphere(
-            c."location",
+            ST_SetSRID(ST_MakePoint(
+              ROUND(c."longitude"::numeric, 2)::double precision,
+              ROUND(c."latitude"::numeric, 2)::double precision
+            ), 4326),
             ST_SetSRID(
               ST_MakePoint(${query.longitude}, ${query.latitude}),
               4326
             )
-          ) AS "distanceMeters"
+          ) AS "searchDistanceMeters"
         FROM "Charger" c
         LEFT JOIN "HostProfile" hp
           ON hp."userId" = c."hostId"
         WHERE ${where}
-        ORDER BY "distanceMeters" ASC, c.id ASC
+        ORDER BY "searchDistanceMeters" ASC, c.id ASC
         LIMIT ${query.pageSize}
         OFFSET ${offset}
       `,
@@ -163,14 +177,24 @@ export class DiscoveryService {
     return {
       page: query.page,
       pageSize: query.pageSize,
-      results: rows.map((row) => ({
-        ...row,
-        distanceMeters: Number(row.distanceMeters),
-        distanceKilometers: Number(
-          (Number(row.distanceMeters) / 1000).toFixed(2),
-        ),
-      })),
+      results: rows.map((row) => {
+        const { searchDistanceMeters, ...publicRow } = row;
+        return {
+          ...publicRow,
+          mapLatitude: Number(row.mapLatitude),
+          mapLongitude: Number(row.mapLongitude),
+          distanceBand: this.distanceBand(Number(searchDistanceMeters)),
+        };
+      }),
     };
+  }
+
+  private distanceBand(distanceMeters: number): string {
+    if (distanceMeters < 1_000) return 'UNDER_1_KM';
+    if (distanceMeters < 3_000) return '1_3_KM';
+    if (distanceMeters < 5_000) return '3_5_KM';
+    if (distanceMeters <= 10_000) return '5_10_KM';
+    return 'OVER_10_KM';
   }
 
   /** Both fields are optional, but only meaningful together. */

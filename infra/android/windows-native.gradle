@@ -1,0 +1,54 @@
+// Keep AGP's Prefab and Ninja paths short even with pnpm's nested package store.
+gradle.beforeProject { project ->
+    if (gradle.parent != null || project.rootDir != gradle.startParameter.currentDir) return
+    ['com.android.application', 'com.android.library'].each { plugin ->
+        project.pluginManager.withPlugin(plugin) {
+            project.extensions.getByName('androidComponents').finalizeDsl { dsl ->
+                if (plugin == 'com.android.application' || dsl.externalNativeBuild.cmake.path != null) {
+                    // pnpm's absolute source paths otherwise become nested object paths.
+                    dsl.defaultConfig.externalNativeBuild.cmake.arguments.add(plugin == 'com.android.application' ? '-DCMAKE_OBJECT_PATH_MAX=245' : '-DCMAKE_OBJECT_PATH_MAX=210')
+                    def id = project.path.substring(1).replace(':', '_')
+                    dsl.externalNativeBuild.cmake.buildStagingDirectory =
+                        new File(project.rootDir, ".gradle/cxx/${id}")
+                }
+            }
+        }
+    }
+}
+
+// Shorten source paths too. Ninja 1.10 cannot stat some generated JNI files
+// through the full pnpm path. Only rewrite the task's generated CMake input.
+gradle.beforeProject { project ->
+    if (gradle.parent != null || project.rootDir != gradle.startParameter.currentDir || project.path != ':app') return
+    project.tasks.matching { it.name == 'generateAutolinkingNewArchitectureFiles' }.configureEach { task ->
+        task.outputs.upToDateWhen { false }
+        task.outputs.doNotCacheIf('Uses local Windows junctions') { true }
+        task.doLast {
+            def links = new File(project.rootDir, '.gradle/jni')
+            links.mkdirs()
+            def cmake = project.layout.buildDirectory.file('generated/autolinking/src/main/jni/Android-autolinking.cmake').get().asFile
+            def contents = cmake.getText('UTF-8')
+            project.rootProject.subprojects.each { lib ->
+                def root = lib.projectDir.parentFile
+                def path = root.absolutePath.replace('\\', '/')
+                if (path.contains('/node_modules/.pnpm/') && contents.contains(path + '/')) {
+                    def alias = new File(links, 'p' + Integer.toHexString(path.hashCode()))
+                    if (!alias.exists()) {
+                        def proc = new ProcessBuilder('cmd.exe', '/d', '/c', 'mklink', '/J', alias.path, root.path).redirectErrorStream(true).start()
+                        def message = proc.inputStream.text
+                        if (proc.waitFor() != 0) throw new GradleException(message)
+                    }
+                    if (!java.nio.file.Files.isSameFile(alias.toPath(), root.toPath())) {
+                        throw new GradleException("Unexpected JNI junction: $alias")
+                    }
+                    contents = contents.replace(path + '/', alias.path.replace('\\', '/') + '/')
+                }
+            }
+            // Leave enough room for CMake's hashed object names below each target.
+            contents = contents.replaceAll(/(add_subdirectory\("[^"]+" )([\w.-]+_autolinked_build)(\))/) { all, prefix, dir, suffix ->
+                prefix + 'b' + Integer.toHexString(dir.hashCode()) + suffix
+            }
+            cmake.setText(contents, 'UTF-8')
+        }
+    }
+}

@@ -6,7 +6,7 @@ import { create } from 'zustand';
  * - `signedOut`: no session; only the welcome, login and registration screens are open.
  * - `unreachable`: a saved session exists but the API could not be reached to check it.
  */
-export type AuthStatus = 'restoring' | 'signedIn' | 'signedOut' | 'unreachable';
+export type AuthStatus = 'restoring' | 'signingOut' | 'signedIn' | 'signedOut' | 'unreachable';
 
 interface AuthState {
   status: AuthStatus;

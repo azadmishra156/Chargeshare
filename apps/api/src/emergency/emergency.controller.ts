@@ -31,6 +31,12 @@ export class EmergencyController {
     return this.emergency.create(user.id, dto);
   }
 
+  @Get('requests/current')
+  @Roles(UserRole.DRIVER)
+  async current(@CurrentUser() user: AuthenticatedUser) {
+    return { request: await this.emergency.getCurrentForDriver(user.id) };
+  }
+
   @Get('requests/:id')
   @Roles(UserRole.DRIVER)
   get(

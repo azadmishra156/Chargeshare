@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/services/api';
 import type { AuthUser } from '@/services/auth/types';
@@ -13,4 +13,16 @@ export function fetchProfile(): Promise<AuthUser> {
 
 export function useProfile() {
   return useQuery({ queryKey: profileQueryKey, queryFn: fetchProfile });
+}
+
+export function updateProfile(input: { displayName?: string; email?: string }): Promise<AuthUser> {
+  return api.patch<AuthUser>('/users/me', input);
+}
+
+export function useUpdateProfile() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: updateProfile,
+    onSuccess: (profile) => client.setQueryData(profileQueryKey, profile),
+  });
 }

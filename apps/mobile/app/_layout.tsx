@@ -36,10 +36,10 @@ export default function RootLayout() {
             changes, the closed group's screens are replaced by the other group:
             the welcome screen after sign-out, the driver home after sign-in.
           */}
-          <Stack.Protected guard={status === 'signedIn'} redirectTo="(auth)">
+          <Stack.Protected guard={status === 'signedIn'} redirectTo={status === 'signingOut' ? 'index' : '(auth)'}>
             <Stack.Screen name="(driver)" />
           </Stack.Protected>
-          <Stack.Protected guard={status !== 'signedIn'} redirectTo="(driver)">
+          <Stack.Protected guard={status !== 'signedIn' && status !== 'signingOut'} redirectTo="(driver)">
             <Stack.Screen name="(auth)" />
           </Stack.Protected>
           <Stack.Screen name="+not-found" />

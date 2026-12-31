@@ -13,12 +13,18 @@ function getClient(): AxiosInstance {
   sharedClient ??= createApiClient({
     origin: getApiOrigin(),
     getAccessToken: () => getAuthSession().getAccessToken(),
-    refreshAccessToken: () => getAuthSession().refresh(),
+    getSessionGeneration: () => getAuthSession().getGeneration(),
+    refreshAccessToken: (refusedToken, generation) => getAuthSession().refresh(refusedToken, generation),
   });
   return sharedClient;
 }
 
 type RequestConfig = Omit<AxiosRequestConfig, 'url' | 'method' | 'data' | 'baseURL'>;
+
+/** Capture the session when the operation is initiated, before any async work. */
+function bindSession(config?: RequestConfig): RequestConfig {
+  return { ...config, __chargeShareGeneration: getAuthSession().getGeneration() } as RequestConfig;
+}
 
 /**
  * Typed access to the ChargeShare API. Paths are relative to the API prefix,
@@ -27,11 +33,11 @@ type RequestConfig = Omit<AxiosRequestConfig, 'url' | 'method' | 'data' | 'baseU
  */
 export const api = {
   get: async <T>(path: string, config?: RequestConfig): Promise<T> =>
-    (await getClient().get<T>(path, config)).data,
+    (await getClient().get<T>(path, bindSession(config))).data,
   post: async <T>(path: string, body?: unknown, config?: RequestConfig): Promise<T> =>
-    (await getClient().post<T>(path, body, config)).data,
+    (await getClient().post<T>(path, body, bindSession(config))).data,
   patch: async <T>(path: string, body?: unknown, config?: RequestConfig): Promise<T> =>
-    (await getClient().patch<T>(path, body, config)).data,
+    (await getClient().patch<T>(path, body, bindSession(config))).data,
   delete: async <T>(path: string, config?: RequestConfig): Promise<T> =>
-    (await getClient().delete<T>(path, config)).data,
+    (await getClient().delete<T>(path, bindSession(config))).data,
 };
