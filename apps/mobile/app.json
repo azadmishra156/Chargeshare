@@ -16,7 +16,8 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "package": "com.anonymous.chargeshare"
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -32,9 +33,16 @@
         }
       ],
       "expo-secure-store",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "ChargeShare uses your location to find nearby chargers and request emergency charging."
+        }
+      ],
       "expo-font",
       "@react-native-vector-icons/ionicons",
-      "expo-status-bar"
+      "expo-status-bar",
+      "@react-native-community/datetimepicker"
     ],
     "scheme": "chargeshare",
     "experiments": {

@@ -24,3 +24,15 @@ it('keeps the token in SecureStore, on this device only, until it is cleared', a
   await refreshTokenStorage.clear();
   expect(await refreshTokenStorage.get()).toBeNull();
 });
+
+it('keeps logout intents separately in SecureStore when the active token is cleared', async () => {
+  await refreshTokenStorage.set('token');
+  await refreshTokenStorage.setLogoutIntents(['token']);
+  await refreshTokenStorage.clear();
+  expect(await refreshTokenStorage.get()).toBeNull();
+  expect(await refreshTokenStorage.getLogoutIntents()).toEqual(['token']);
+  expect(SecureStore.setItemAsync).toHaveBeenCalledWith('chargeshare.logoutIntents', '["token"]', {
+    keychainAccessible: 'this-device-only',
+  });
+  await refreshTokenStorage.setLogoutIntents([]);
+});

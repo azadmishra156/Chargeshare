@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
-import { ArrayMinSize, IsArray, IsBoolean, IsEnum, IsInt, IsLatitude, IsLongitude, IsOptional, IsString, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { ArrayMinSize, IsArray, IsBoolean, IsEnum, IsInt, IsLatitude, IsLongitude, IsOptional, IsString, Max, MaxLength, Min, Validate, ValidateNested } from 'class-validator';
 import { ChargerAccess, ChargerPowerType, ChargerStatus, ConnectorType } from '@prisma/client';
+import { PublicChargerTitleConstraint } from './charger-title.validator.js';
 
 export class ConnectorDto {
   @IsEnum(ConnectorType) type!: ConnectorType;
@@ -9,7 +10,7 @@ export class ConnectorDto {
 }
 export class CreateChargerDto {
   @IsOptional() @IsString() propertyId?: string;
-  @IsString() @MaxLength(160) title!: string;
+  @IsString() @MaxLength(160) @Validate(PublicChargerTitleConstraint) title!: string;
   @IsOptional() @IsString() @MaxLength(4000) description?: string;
   @IsString() @MaxLength(200) addressLine1!: string;
   @IsOptional() @IsString() @MaxLength(200) addressLine2?: string;
@@ -31,7 +32,7 @@ export class CreateChargerDto {
 }
 export class UpdateChargerDto {
   @IsOptional() @IsString() propertyId?: string;
-  @IsOptional() @IsString() @MaxLength(160) title?: string;
+  @IsOptional() @IsString() @MaxLength(160) @Validate(PublicChargerTitleConstraint) title?: string;
   @IsOptional() @IsString() @MaxLength(4000) description?: string;
   @IsOptional() @IsString() @MaxLength(200) addressLine1?: string;
   @IsOptional() @IsString() @MaxLength(200) addressLine2?: string;

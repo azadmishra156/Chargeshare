@@ -1,8 +1,9 @@
 import { getAuthClient } from '@/services/api/client';
 
 import { refreshTokenStorage } from './refresh-token-storage';
-import { createAuthSession, type AuthSession } from './session';
+import { createAuthSession, type AuthSession, type LogoutResult } from './session';
 import type { AuthUser, NativeAuthResponse, RegisterRequest } from './types';
+import { ReplacementFailureError } from './replacement-error';
 
 let shared: AuthSession | undefined;
 
@@ -13,12 +14,26 @@ export function getAuthSession(): AuthSession {
 }
 
 /** Signs in with an E.164 phone number. Throws ApiError; 401 means wrong details. */
-export async function login(phone: string, password: string): Promise<AuthUser> {
+export async function login(phone: string, password: string): Promise<{ user: AuthUser; generation: number }> {
+  const session = getAuthSession();
+  const generation = session.getGeneration();
   const { user, ...tokens } = (
     await getAuthClient().post<NativeAuthResponse>('/auth/native/login', { phone, password })
   ).data;
-  await getAuthSession().start(tokens);
-  return user;
+  try {
+    if (session.getGeneration() !== generation) throw new Error('Session changed');
+    const established = await session.start(tokens);
+    return { user, generation: established };
+  } catch (error) {
+    // A superseded login must not leave its newly issued server session active.
+    try {
+      await session.revokeAbandoned(tokens.refreshToken);
+    } catch (cleanupError) {
+      if (!(error instanceof ReplacementFailureError)) throw cleanupError;
+      // Preserve the actionable restart warning even when B's cleanup fails too.
+    }
+    throw error;
+  }
 }
 
 /**
@@ -43,10 +58,18 @@ export async function register(details: RegisterRequest): Promise<AuthUser> {
  * deleted); throws ApiError when the API cannot be reached.
  */
 export async function restoreSession(): Promise<boolean> {
-  return (await getAuthSession().refresh()) !== null;
+  const session = getAuthSession();
+  const generation = session.getGeneration();
+  try {
+    return (await session.refresh(undefined, generation)) !== null;
+  } finally {
+    // The restoration check reads logout intents first. Retry only afterwards,
+    // so even stalled secure storage in a retry cannot hold up startup.
+    void session.retryPendingLogouts().catch(() => undefined);
+  }
 }
 
-export function signOut(): Promise<void> {
+export function signOut(): Promise<LogoutResult> {
   return getAuthSession().signOut();
 }
 

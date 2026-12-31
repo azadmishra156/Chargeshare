@@ -147,7 +147,10 @@ export class EmergencyService {
       `,
     );
 
-    const request = await this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
+      await lockDriverForReservation(tx, driverId);
+      const active = await this.findCurrentRequest(tx, driverId);
+      if (active) return { request: active, created: false };
       const created = await tx.emergencyRequest.create({
         data: {
           driverId,
@@ -179,8 +182,11 @@ export class EmergencyService {
         });
       }
 
-      return created;
+      return { request: created, created: true };
     });
+
+    const { request } = result;
+    if (!result.created) return this.getForDriver(driverId, request.id);
 
     await this.notifyNextCandidate(request.id);
 
@@ -745,6 +751,26 @@ export class EmergencyService {
     return true;
   }
 
+  private findCurrentRequest(client: Pick<Prisma.TransactionClient, 'emergencyRequest'>, driverId: string) {
+    const now = new Date();
+    return client.emergencyRequest.findFirst({
+      where: {
+        driverId,
+        OR: [
+          { status: EmergencyRequestStatus.PENDING, expiresAt: { gt: now } },
+          { status: EmergencyRequestStatus.ACCEPTED, reservation: { is: { status: { in: [...BLOCKING_RESERVATION_STATUSES] }, endsAt: { gt: now } } } },
+        ],
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true },
+    });
+  }
+
+  async getCurrentForDriver(driverId: string) {
+    const request = await this.findCurrentRequest(this.prisma, driverId);
+    return request ? this.getForDriver(driverId, request.id) : null;
+  }
+
   async getForDriver(driverId: string, requestId: string) {
     const request = await this.prisma.emergencyRequest.findFirst({
       where: {
@@ -752,6 +778,7 @@ export class EmergencyService {
         driverId,
       },
       include: {
+        reservation: { select: { status: true, endsAt: true } },
         candidates: {
           include: { charger: true },
         },
@@ -768,7 +795,11 @@ export class EmergencyService {
 
     return {
       id: request.id,
-      status: request.status,
+      status: request.status === EmergencyRequestStatus.PENDING && request.expiresAt <= new Date()
+        ? EmergencyRequestStatus.EXPIRED
+        : request.status === EmergencyRequestStatus.ACCEPTED && request.reservation &&
+            (!BLOCKING_RESERVATION_STATUSES.includes(request.reservation.status as typeof BLOCKING_RESERVATION_STATUSES[number]) || request.reservation.endsAt <= new Date())
+          ? 'COMPLETED' : request.status,
       expiresAt: request.expiresAt,
       charger: accepted
         ? {

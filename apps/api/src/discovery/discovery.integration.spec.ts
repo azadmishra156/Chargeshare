@@ -191,10 +191,15 @@ describe('Nearby charger discovery', () => {
     }
   });
 
-  const nearby = (query = '') =>
+  const nearby = (
+    query = '',
+    latitude = 18.5204,
+    longitude = 73.8567,
+    radiusMeters = 5_000,
+  ) =>
     request(app.getHttpServer())
       .get(
-        `/v1/discovery/chargers/nearby?latitude=18.5204&longitude=73.8567&radiusMeters=5000${query}`,
+        `/v1/discovery/chargers/nearby?latitude=${latitude}&longitude=${longitude}&radiusMeters=${radiusMeters}${query}`,
       )
       .set('Authorization', `Bearer ${driverToken}`);
 
@@ -207,7 +212,7 @@ describe('Nearby charger discovery', () => {
       .expect(403);
   });
 
-  it('returns only active, verified, confirmed public-safe nearby chargers with distances', async () => {
+  it('returns a complete public projection with coarse distance and approximate map coordinates', async () => {
     const result = await nearby('&destination=Pune&pageSize=10').expect(
       200,
     );
@@ -222,8 +227,27 @@ describe('Nearby charger discovery', () => {
       city: 'Pune',
     });
 
-    expect(first.distanceMeters).toBeGreaterThanOrEqual(0);
-    expect(first.distanceKilometers).toBeGreaterThanOrEqual(0);
+    expect(first.distanceBand).toBe('UNDER_1_KM');
+    expect(first.mapLatitude).toBe(18.52);
+    expect(first.mapLongitude).toBe(73.86);
+
+    const publicResultKeys = [
+      'city',
+      'connectors',
+      'distanceBand',
+      'emergencyEnabled',
+      'hostName',
+      'id',
+      'locality',
+      'mapLatitude',
+      'mapLongitude',
+      'parkingCapacity',
+      'parkingFeePaise',
+      'powerType',
+      'pricePerKwhPaise',
+      'state',
+      'title',
+    ].sort();
 
     const privateFields = [
       'addressLine1',
@@ -239,11 +263,61 @@ describe('Nearby charger discovery', () => {
       'location',
       'verification',
       'availabilityConfirmedAt',
+      'distanceMeters',
+      'distanceKilometers',
+      'searchDistanceMeters',
     ];
 
-    for (const field of privateFields) {
-      expect(first).not.toHaveProperty(field);
+    for (const item of result.body.results) {
+      expect(Object.keys(item).sort()).toEqual(publicResultKeys);
+      for (const field of privateFields) {
+        expect(item).not.toHaveProperty(field);
+      }
     }
+    expect(JSON.stringify(result.body.results)).not.toContain('Private address');
+    expect(JSON.stringify(result.body.results)).not.toContain('Private gate access details');
+  });
+
+  it('does not reveal exact location through repeated, manipulated search centers', async () => {
+    const first = await nearby('&pageSize=10', 18.5204, 73.8567).expect(200);
+    const shifted = await nearby('&pageSize=10', 18.53, 73.85).expect(200);
+    const atPrivateCoordinates = await nearby('', 18.5204, 73.8567, 100).expect(200);
+    const atPublishedMarker = await nearby('', 18.52, 73.86, 100).expect(200);
+
+    const originalCharger = first.body.results.find(
+      (item: { title: string }) => item.title === 'Nearest compatible',
+    );
+    const shiftedCharger = shifted.body.results.find(
+      (item: { title: string }) => item.title === 'Nearest compatible',
+    );
+
+    expect(originalCharger).toBeDefined();
+    expect(shiftedCharger).toBeDefined();
+    expect(shiftedCharger).toMatchObject({
+      mapLatitude: originalCharger.mapLatitude,
+      mapLongitude: originalCharger.mapLongitude,
+      distanceBand: '1_3_KM',
+    });
+    for (const item of shifted.body.results) {
+      expect(Object.keys(item).sort()).toEqual(Object.keys(originalCharger).sort());
+      expect(item).not.toHaveProperty('distanceMeters');
+      expect(item).not.toHaveProperty('distanceKilometers');
+      expect(item).not.toHaveProperty('latitude');
+      expect(item).not.toHaveProperty('longitude');
+      expect(item).not.toHaveProperty('addressLine1');
+      expect(item).not.toHaveProperty('vehicleAccessInfo');
+    }
+    expect(shiftedCharger).not.toHaveProperty('distanceMeters');
+    expect(shiftedCharger).not.toHaveProperty('distanceKilometers');
+    // Radius membership uses the public rounded point, never the exact DB point.
+    expect(atPrivateCoordinates.body.results).toEqual([]);
+    expect(atPublishedMarker.body.results).toContainEqual(
+      expect.objectContaining({
+        title: 'Nearest compatible',
+        mapLatitude: 18.52,
+        mapLongitude: 73.86,
+      }),
+    );
   });
 
   it('filters by selected vehicle connector compatibility, power, price and paginates', async () => {

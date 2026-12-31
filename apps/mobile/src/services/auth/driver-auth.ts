@@ -2,6 +2,7 @@ import { getQueryClient } from '@/lib/query-client';
 import { ApiError } from '@/services/api/errors';
 import { fetchProfile, profileQueryKey } from '@/services/profile';
 import { useAuthStore } from '@/store/auth-store';
+import { disconnectDriverSocket } from '@/services/realtime';
 
 import { getAuthSession, login, restoreSession, signOut } from './index';
 
@@ -22,8 +23,9 @@ let unsubscribe: (() => void) | undefined;
  */
 function connectSessionEvents(): void {
   unsubscribe ??= getAuthSession().onEnded(() => {
+    disconnectDriverSocket();
     getQueryClient().clear();
-    useAuthStore.getState().setStatus('signedOut');
+    if (useAuthStore.getState().status !== 'signingOut') useAuthStore.getState().setStatus('signedOut');
   });
 }
 
@@ -42,13 +44,15 @@ function canPassOnItsOwn(error: unknown): boolean {
 export async function restoreDriverSession(): Promise<void> {
   const { setStatus } = useAuthStore.getState();
   setStatus('restoring');
+  const generation = getAuthSession().getGeneration();
   try {
     connectSessionEvents();
-    setStatus((await restoreSession()) ? 'signedIn' : 'signedOut');
+    const restored = await restoreSession();
+    if (generation === getAuthSession().getGeneration()) setStatus(restored ? 'signedIn' : 'signedOut');
   } catch (error) {
     // The saved token is kept: it may still be valid once the API answers.
     // Anything else, such as a missing API URL, leaves the driver signed out.
-    setStatus(canPassOnItsOwn(error) ? 'unreachable' : 'signedOut');
+    if (generation === getAuthSession().getGeneration()) setStatus(canPassOnItsOwn(error) ? 'unreachable' : 'signedOut');
   }
 }
 
@@ -58,7 +62,8 @@ export async function restoreDriverSession(): Promise<void> {
  */
 export async function signInDriver(phone: string, password: string): Promise<void> {
   connectSessionEvents();
-  const user = await login(phone, password);
+  const { user, generation } = await login(phone, password);
+  if (generation !== getAuthSession().getGeneration()) throw new Error('Session changed');
   if (!user.roles.includes('DRIVER')) {
     await signOut();
     throw new NotADriverError();
@@ -66,20 +71,24 @@ export async function signInDriver(phone: string, password: string): Promise<voi
   // Does not throw: the home screen shows a profile error and can retry.
   await getQueryClient().prefetchQuery({ queryKey: profileQueryKey, queryFn: fetchProfile });
   // The profile request can end the session (a refused refresh); then stay out.
-  if (!getAuthSession().getAccessToken()) {
+  if (generation !== getAuthSession().getGeneration() || !getAuthSession().getAccessToken()) {
     throw new ApiError('http', 'The session ended.', { status: 401 });
   }
   useAuthStore.getState().setStatus('signedIn');
 }
 
 /** Ends the session on the server and forgets everything about it on this device. */
-export async function signOutDriver(): Promise<void> {
+export async function signOutDriver() {
+  connectSessionEvents();
+  useAuthStore.getState().setStatus('signingOut');
+  const pending = signOut();
+  const generation = getAuthSession().getGeneration();
   try {
-    connectSessionEvents();
-    await signOut();
+    return await pending;
   } finally {
-    getQueryClient().clear();
-    useAuthStore.getState().setStatus('signedOut');
+    if (generation === getAuthSession().getGeneration() && useAuthStore.getState().status === 'signingOut') {
+      useAuthStore.getState().setStatus('signedOut');
+    }
   }
 }
 

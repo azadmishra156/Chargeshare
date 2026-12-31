@@ -1,6 +1,6 @@
 # ChargeShare driver app
 
-Expo SDK 58 / React Native app for EV drivers. Milestone 9.1 laid the foundation (startup, welcome, login and registration screens, session layer); Milestone 9.2 connected them to the API: registration, phone and password login, session restore at startup, protected driver screens, the driver profile and logout. The API contract is in [docs/NATIVE_AUTH.md](../../docs/NATIVE_AUTH.md).
+Expo SDK 58 / React Native app for EV drivers. Milestone 9.1 laid the foundation (startup, welcome, login and registration screens, session layer); Milestone 9.2 connected them to the API; the remaining driver flows are in progress. The API contract audit is in [docs/MILESTONE_9_API_CONTRACT.md](../../docs/MILESTONE_9_API_CONTRACT.md), and native auth details are in [docs/NATIVE_AUTH.md](../../docs/NATIVE_AUTH.md).
 
 ## Run it
 
@@ -56,7 +56,29 @@ After changing a variable, reload the app. If the old value stays, start with `c
 - Access: `app/_layout.tsx` opens `(driver)` only while the auth status is `signedIn` and `(auth)` only while it is not (Expo Router `Stack.Protected`); `app/(driver)/_layout.tsx` checks again. The API authorizes every request on its own.
 - Startup: `index` waits while the saved refresh token is exchanged. A refused token is deleted and the welcome screen opens; when the API cannot be reached, the token is kept and the app offers to try again.
 - Registration does not sign in: the session the API opens for the new account is revoked at once, and the driver is sent to the login screen.
-- Logout clears the device first (tokens, cached queries), then revokes the session family on the server. If the server cannot be reached, the device is still signed out.
+- Logout immediately clears the in-memory session and cached queries. Before deleting the saved refresh token, it attempts to record a token-specific logout intent in SecureStore; server revocation is then attempted separately. An unresolved intent blocks restoration of that token and is retried on a later app start. A later login uses a different token and is not blocked by an older intent. If secure storage cannot save the intent or remove the token and server revocation also fails, persistent logout cannot be guaranteed and the app warns the driver.
+
+## Driver features currently connected
+
+- Home dashboard with the profile, upcoming booking, and links to discovery, emergency charging, vehicles, bookings, notifications, and settings.
+- Vehicle garage with add, edit, set default, and confirmed delete actions.
+- Nearby discovery with one-shot foreground location, backend-supported power/connector/vehicle/power/price/radius filters, list mode, and pagination.
+- Booking preparation with native date/time controls, owned vehicle and compatible connector selection, availability lookup, booking submission, details, and cancellation.
+- Emergency request, live request status, host-accepted charger details, cancellation, and early end. It uses one shared authenticated Socket.IO connection and refetches server state after events and foregrounding.
+- Paginated notifications inbox with mark-read and booking navigation.
+- Profile display/edit and settings shortcuts.
+
+### Map and API limitations
+
+Discovery returns map coordinates rounded to 2 decimal places and a coarse distance band. Radius inclusion, ordering and distance-band calculation use that same rounded public point, so changing search centers or radii cannot refine the stored charger position beyond the marker. The driver API has no separate charger detail route, so charger details show only public fields returned in discovery. Exact address and access instructions remain hidden until booking acceptance. See the contract audit before changing backend privacy behavior.
+
+Hosts must not put private street addresses in public charger titles. The API applies the same conservative pattern check when creating or updating a charger and rejects common numbered street/unit forms, road/street abbreviations with a number, and postal-code-like formats with a clear validation error. Descriptive titles such as “EV Charger Near City Mall” remain valid. This is a heuristic: unusual address wording or an address embedded in another public field may still disclose a location.
+
+Driver emergency offers are presented to hosts. A driver request becomes accepted when a host accepts; there is no driver offer accept/reject API. Active emergency requests cannot be restored after an app restart because no driver list endpoint exists.
+
+### Map provider configuration
+
+Expo Go includes a map provider for development. An Android development or release build needs a Google Maps Android SDK key. Set `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY` in the local build environment; `app.config.ts` adds it to native config without storing it in source control. Restrict the key to the Android package and signing certificate in Google Cloud. No API key is included in this repository.
 - Tests live in `__tests__` folders outside `app/`, and their names end in `-test.ts` or `-test.tsx`.
 
 ## Checks

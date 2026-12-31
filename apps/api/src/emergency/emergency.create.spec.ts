@@ -60,7 +60,9 @@ describe('EmergencyService - creation response privacy', () => {
 
   beforeEach(() => {
     tx = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
       emergencyRequest: {
+        findFirst: vi.fn().mockResolvedValue(null),
         create: vi.fn().mockResolvedValue({ id: requestId }),
       },
       emergencyCandidate: {
@@ -175,5 +177,48 @@ describe('EmergencyService - creation response privacy', () => {
     expect(result).not.toHaveProperty('candidates');
     expect(result).not.toHaveProperty('hostId');
     expect(result).not.toHaveProperty('chargerId');
+  });
+
+  it('recovers only the driver’s current request and serializes it safely', async () => {
+    prisma.emergencyRequest.findFirst
+      .mockResolvedValueOnce({ id: requestId })
+      .mockResolvedValueOnce(requestWithInternalCandidateData());
+    const result = await service.getCurrentForDriver(driverId);
+    expect(result?.id).toBe(requestId);
+    expect(prisma.emergencyRequest.findFirst.mock.calls[0][0].where.driverId).toBe(driverId);
+    expect(prisma.emergencyRequest.findFirst.mock.calls[0][0].where.OR).toEqual([
+      expect.objectContaining({ status: 'PENDING', expiresAt: { gt: expect.any(Date) } }),
+      expect.objectContaining({ status: 'ACCEPTED', reservation: { is: expect.objectContaining({ endsAt: { gt: expect.any(Date) } }) } }),
+    ]);
+    expect(prisma.emergencyRequest.findFirst.mock.calls[1][0].where).toEqual({ id: requestId, driverId });
+  });
+
+  it('does not create a duplicate when a current request already exists', async () => {
+    prisma.emergencyRequest.findUnique.mockResolvedValue(null);
+    prisma.vehicle.findFirst.mockResolvedValue({ id: vehicleId, connectorTypes: ['CCS_2'] });
+    prisma.$queryRaw.mockResolvedValue([]);
+    tx.emergencyRequest.findFirst.mockResolvedValue({ id: requestId });
+    prisma.emergencyRequest.findFirst.mockResolvedValue(requestWithInternalCandidateData());
+    expect((await service.create(driverId, dto)).id).toBe(requestId);
+    expect(tx.emergencyRequest.create).not.toHaveBeenCalled();
+    expect(tx.emergencyCandidate.createMany).not.toHaveBeenCalled();
+  });
+
+  it('reports expired pending requests even if the expiry worker has not run', async () => {
+    prisma.emergencyRequest.findFirst.mockResolvedValue({ ...requestWithInternalCandidateData(), expiresAt: new Date(0) });
+    expect((await service.getForDriver(driverId, requestId)).status).toBe('EXPIRED');
+  });
+
+  it('reports a completed accepted reservation after a restart', async () => {
+    prisma.emergencyRequest.findFirst.mockResolvedValue({
+      ...requestWithInternalCandidateData(), status: 'ACCEPTED',
+      reservation: { status: 'COMPLETED', endsAt: new Date() },
+    });
+    expect((await service.getForDriver(driverId, requestId)).status).toBe('COMPLETED');
+  });
+
+  it('returns no current request when there is no owned active request', async () => {
+    prisma.emergencyRequest.findFirst.mockResolvedValue(null);
+    expect(await service.getCurrentForDriver(driverId)).toBeNull();
   });
 });

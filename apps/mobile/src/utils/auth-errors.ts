@@ -1,5 +1,6 @@
 import { getUserMessage, toApiError } from '@/services/api/errors';
 import { NotADriverError } from '@/services/auth/driver-auth';
+import { ReplacementFailureError } from '@/services/auth/replacement-error';
 
 /**
  * Texts for failed logins and registrations. They are fixed strings chosen by
@@ -7,6 +8,7 @@ import { NotADriverError } from '@/services/auth/driver-auth';
  * appear in them.
  */
 export function loginErrorMessage(error: unknown): string {
+  if (error instanceof ReplacementFailureError) return new ReplacementFailureError().message;
   if (error instanceof NotADriverError) {
     return 'This account isn’t a driver account. Use a driver account to log in.';
   }

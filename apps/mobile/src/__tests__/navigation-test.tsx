@@ -1,6 +1,7 @@
 import { act, fireEvent, waitFor } from '@testing-library/react-native';
 import { router } from 'expo-router';
 import { renderRouter, screen, testRouter } from 'expo-router/testing-library';
+import { Alert } from 'react-native';
 
 import { getQueryClient } from '@/lib/query-client';
 import { api } from '@/services/api';
@@ -88,6 +89,23 @@ describe('welcome screen', () => {
 });
 
 describe('login and registration screens', () => {
+  it('shows the restart warning when replacement protection and abandoned-session cleanup fail', async () => {
+    fake.addDriver(PHONE, PASSWORD);
+    await openWelcome();
+    await testRouter.push('/login');
+    memoryTokenStorage.reset('previous-account-refresh');
+    const original = jest.mocked(memoryTokenStorage.setLogoutIntents).getMockImplementation()!;
+    jest.mocked(memoryTokenStorage.setLogoutIntents).mockRejectedValue(new Error('storage unavailable'));
+    fake.override((request) => request.path === '/auth/native/logout' ? { status: 500 } : undefined);
+    try {
+      await fillLogin('9876543210', PASSWORD);
+      await waitFor(() => expect(screen.getByText(/previous account.*may restore after restart/)).toBeOnTheScreen());
+      expect(useAuthStore.getState().status).toBe('signedOut');
+      expect(memoryTokenStorage.peek()).toBe('previous-account-refresh');
+    } finally {
+      jest.mocked(memoryTokenStorage.setLogoutIntents).mockImplementation(original);
+    }
+  });
   it('link to each other without growing the history', async () => {
     await openWelcome();
     await testRouter.push('/login');
@@ -280,6 +298,24 @@ describe('signed-in driver', () => {
 
     await act(() => router.push('/home'));
     await waitFor(() => expect(screen).toHavePathname('/welcome'));
+  });
+
+  it('warns when home logout removes the device token but server revocation is unconfirmed', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await start();
+    await screen.findByText('Hello, Asha Rao');
+    fake.override((request) =>
+      request.path === '/auth/native/logout' ? { status: 500 } : undefined,
+    );
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Log out' }));
+
+    await waitFor(() => expect(screen).toHavePathname('/welcome'));
+    expect(alert).toHaveBeenCalledWith(
+      'Signed out locally',
+      'The device token was removed. Server revocation is pending and will be retried on startup.',
+    );
+    expect(memoryTokenStorage.peek()).toBeNull();
   });
 
   it('returns to the welcome screen when the session ends on the server', async () => {
