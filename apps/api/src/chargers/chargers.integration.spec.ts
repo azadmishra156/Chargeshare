@@ -356,6 +356,23 @@ describe('Host and charger HTTP flow', () => {
       emergencyEnabled: false,
     });
 
+    await request(app.getHttpServer())
+      .patch(`/v1/host/chargers/${chargerId}`)
+      .set('Authorization', `Bearer ${hostToken}`)
+      .send({ title: 'Updated verified charger' })
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body.verification).toBe('PENDING');
+        expect(body.availabilityConfirmedAt).toBeNull();
+      });
+
+    await request(app.getHttpServer())
+      .get('/v1/chargers')
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body.some((charger: { id: string }) => charger.id === chargerId)).toBe(false);
+      });
+
     expect(publicCharger.connectors).toHaveLength(2);
 
     const privateFields = [

@@ -111,7 +111,17 @@ export class BookingFixture {
   }
 
   host(): Promise<TestHost> {
-    return this.register('HOST');
+    return this.register('HOST').then(async (host) => {
+      // Emergency integration fixtures model a legitimately approved host.
+      await this.prisma.user.update({
+        where: { id: host.id },
+        data: { verificationStatus: VerificationStatus.VERIFIED },
+      });
+      await this.prisma.hostProfile.create({
+        data: { userId: host.id, verification: VerificationStatus.VERIFIED },
+      });
+      return host;
+    });
   }
 
   async charger(hostId: string): Promise<string> {

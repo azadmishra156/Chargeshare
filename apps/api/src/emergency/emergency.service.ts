@@ -126,6 +126,14 @@ export class EmergencyService {
           AND c."verification" = 'VERIFIED'::"VerificationStatus"
           AND c."availabilityConfirmedAt" IS NOT NULL
           AND c."emergencyEnabled" = true
+          AND EXISTS (
+            SELECT 1
+            FROM "User" h
+            INNER JOIN "HostProfile" hp ON hp."userId" = h."id"
+            WHERE h."id" = c."hostId"
+              AND h."verificationStatus" = 'VERIFIED'::"VerificationStatus"
+              AND hp."verification" = 'VERIFIED'::"VerificationStatus"
+          )
           AND ST_DWithin(
             c."location"::geography,
             ST_SetSRID(
@@ -219,6 +227,12 @@ export class EmergencyService {
           is: {
             status: EmergencyRequestStatus.PENDING,
             expiresAt: { gt: now },
+          },
+        },
+        charger: {
+          host: {
+            verificationStatus: VerificationStatus.VERIFIED,
+            hostProfile: { verification: VerificationStatus.VERIFIED },
           },
         },
       },
@@ -323,6 +337,18 @@ export class EmergencyService {
         candidate.request.offeredCandidateId !== candidate.id
       ) {
         throw new ConflictException('Emergency offer is no longer active');
+      }
+
+      const verifiedHost = await tx.hostProfile.findFirst({
+        where: {
+          userId: hostId,
+          verification: VerificationStatus.VERIFIED,
+          user: { verificationStatus: VerificationStatus.VERIFIED },
+        },
+        select: { id: true },
+      });
+      if (!verifiedHost) {
+        throw new ConflictException('Host verification is not approved');
       }
 
       if (

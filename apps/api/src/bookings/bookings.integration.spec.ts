@@ -84,6 +84,18 @@ describe('Scheduled booking HTTP flow', () => {
     ({ id: hostId, token: hostToken } = host);
     ({ id: otherHostId, token: otherHostToken } = otherHost);
 
+    // Emergency scenarios below model hosts who completed review. Pending
+    // hosts are covered by the verification eligibility regression tests.
+    for (const id of [hostId, otherHostId]) {
+      await prisma.user.update({
+        where: { id },
+        data: { verificationStatus: VerificationStatus.VERIFIED },
+      });
+      await prisma.hostProfile.create({
+        data: { userId: id, verification: VerificationStatus.VERIFIED },
+      });
+    }
+
     const [vehicle, secondVehicle, charger] = await Promise.all([
       prisma.vehicle.create({
         data: {

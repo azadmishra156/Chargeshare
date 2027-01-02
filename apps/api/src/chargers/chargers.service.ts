@@ -49,7 +49,7 @@ export class ChargersService {
   }
 
   async update(hostId: string, id: string, dto: UpdateChargerDto) {
-    await this.owned(hostId, id);
+    const existing = await this.owned(hostId, id);
     await this.assertProperty(hostId, dto.propertyId);
 
     if (dto.status === ChargerStatus.SUSPENDED) {
@@ -67,6 +67,13 @@ export class ChargersService {
         where: { id },
         data: {
           ...this.updateData(dto),
+          ...(existing.verification === VerificationStatus.VERIFIED &&
+          this.requiresVerificationReview(dto)
+            ? {
+                verification: VerificationStatus.PENDING,
+                availabilityConfirmedAt: null,
+              }
+            : {}),
           connectors: dto.connectors
             ? { create: dto.connectors }
             : undefined,
@@ -244,5 +251,25 @@ export class ChargersService {
           ? null
           : undefined,
     };
+  }
+
+  private requiresVerificationReview(dto: UpdateChargerDto): boolean {
+    return [
+      'propertyId',
+      'title',
+      'description',
+      'addressLine1',
+      'addressLine2',
+      'locality',
+      'city',
+      'state',
+      'postalCode',
+      'latitude',
+      'longitude',
+      'access',
+      'powerType',
+      'emergencyEnabled',
+      'connectors',
+    ].some((key) => dto[key as keyof UpdateChargerDto] !== undefined);
   }
 }

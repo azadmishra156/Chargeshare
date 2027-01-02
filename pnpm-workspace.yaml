@@ -2,6 +2,9 @@ packages:
   - apps/*
   - packages/*
 
+# Keep native dependency paths below Windows' legacy MAX_PATH limit.
+virtualStoreDir: .pnpm
+
 allowBuilds:
   "@prisma/client": true
   "@prisma/engines": true

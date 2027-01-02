@@ -19,6 +19,7 @@ import { DiscoveryModule } from './discovery/discovery.module.js';
 import { EmergencyModule } from './emergency/emergency.module.js';
 import { BookingsModule } from './bookings/bookings.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
+import { AdminModule } from './admin/admin.module.js';
 import { validateEnvironment } from './common/environment.js';
 import { RateLimitMiddleware } from './common/rate-limit.middleware.js';
 
@@ -66,6 +67,7 @@ import { RateLimitMiddleware } from './common/rate-limit.middleware.js';
     EmergencyModule,
     BookingsModule,
     NotificationsModule,
+    AdminModule,
   ],
   providers: [RateLimitMiddleware],
   controllers: [HealthController],

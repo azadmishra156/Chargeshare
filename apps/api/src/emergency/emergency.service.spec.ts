@@ -41,6 +41,9 @@ describe('EmergencyService - offer expiry and acceptance', () => {
       create: vi.fn(),
       findFirst: vi.fn().mockResolvedValue(null),
     },
+    hostProfile: {
+      findFirst: vi.fn().mockResolvedValue({ id: 'verified-profile' }),
+    },
   };
 
   const prisma = {
@@ -337,6 +340,41 @@ describe('EmergencyService - offer expiry and acceptance', () => {
     );
   });
 
+  it('rejects an otherwise active offer when the host is no longer verified', async () => {
+    const now = Date.now();
+    tx.emergencyCandidate.findFirst
+      .mockResolvedValueOnce({ requestId: 'request-1' })
+      .mockResolvedValueOnce({
+        id: 'candidate-1',
+        requestId: 'request-1',
+        hostId: 'host-1',
+        status: EmergencyCandidateStatus.PENDING,
+        offeredAt: new Date(now - 1_000),
+        offerExpiresAt: new Date(now + 20_000),
+        request: {
+          id: 'request-1',
+          driverId: 'driver-1',
+          requestedMinutes: 30,
+          status: EmergencyRequestStatus.PENDING,
+          expiresAt: new Date(now + 60_000),
+          offeredCandidateId: 'candidate-1',
+        },
+        charger: {
+          status: ChargerStatus.ACTIVE,
+          verification: VerificationStatus.VERIFIED,
+          availabilityConfirmedAt: new Date(),
+          emergencyEnabled: true,
+        },
+      });
+    tx.hostProfile.findFirst.mockResolvedValueOnce(null);
+
+    await expect(service.accept('host-1', 'candidate-1')).rejects.toThrow(
+      'Host verification is not approved',
+    );
+    expect(tx.reservation.create).not.toHaveBeenCalled();
+    expect(tx.emergencyRequest.updateMany).not.toHaveBeenCalled();
+  });
+
   it('does not create a reservation when another host already accepted', async () => {
     const now = Date.now();
 
@@ -620,6 +658,34 @@ describe('EmergencyService - sequential host offers', () => {
       'candidate-2',
       'host-2',
       'request-1',
+    );
+  });
+});
+
+describe('EmergencyService - verification eligibility', () => {
+  it('lists an offer only to a currently verified host and host profile', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const service = new EmergencyService(
+      { emergencyCandidate: { findMany } } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    await service.listForHost('host-1');
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          hostId: 'host-1',
+          charger: {
+            host: {
+              verificationStatus: VerificationStatus.VERIFIED,
+              hostProfile: { verification: VerificationStatus.VERIFIED },
+            },
+          },
+        }),
+      }),
     );
   });
 });

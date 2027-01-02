@@ -7,11 +7,12 @@ import {
 import { ConfigService } from '@nestjs/config';
 import {
   DeleteObjectCommand,
+  GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export interface VerificationDocumentUpload {
   ownerId: string;
@@ -186,6 +187,54 @@ export class StorageService implements OnModuleDestroy {
         Key: storageKey,
       }),
     );
+  }
+
+  async readVerificationDocument(
+    storageKey: string,
+    expectedContentType: string,
+    expectedByteSize: number,
+    expectedSha256: string,
+  ): Promise<{ body: Buffer; contentType: string }> {
+    if (
+      !storageKey ||
+      !storageKey.startsWith('host-verification/') ||
+      storageKey.includes('..') ||
+      storageKey.startsWith('/')
+    ) {
+      throw new InternalServerErrorException(
+        'Invalid verification document storage key',
+      );
+    }
+
+    const { client, bucket } = this.getStorageClient();
+    try {
+      const stored = await client.send(
+        new GetObjectCommand({ Bucket: bucket, Key: storageKey }),
+      );
+      if (!stored.Body) {
+        throw new Error('Stored verification document has no body');
+      }
+      const body = Buffer.from(await stored.Body.transformToByteArray());
+      const contentType = stored.ContentType;
+      const sha256 = createHash('sha256').update(body).digest('hex');
+      if (
+        body.length === 0 ||
+        body.length > 25_000_000 ||
+        body.length !== expectedByteSize ||
+        stored.ContentLength !== expectedByteSize ||
+        !contentType ||
+        contentType !== expectedContentType ||
+        sha256 !== expectedSha256 ||
+        stored.Metadata?.sha256 !== expectedSha256
+      ) {
+        throw new Error('Stored verification document metadata is invalid');
+      }
+      return { body, contentType };
+    } catch {
+      throw new InternalServerErrorException(
+        'Verification document could not be retrieved',
+      );
+    }
   }
   onModuleDestroy(): void {
     this.client?.destroy();
