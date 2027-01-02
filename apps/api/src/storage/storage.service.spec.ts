@@ -93,4 +93,30 @@ describe('StorageService - deletion security', () => {
     expect(config.getOrThrow).not.toHaveBeenCalled();
     expect(sendSpy).not.toHaveBeenCalled();
   });
+
+  it('reads a verification document only from the private verification prefix', async () => {
+    sendSpy.mockResolvedValueOnce({
+      Body: { transformToByteArray: async () => new Uint8Array([1, 2, 3]) },
+      ContentType: 'application/pdf',
+      ContentLength: 3,
+      Metadata: {
+        sha256: '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81',
+      },
+    } as never);
+    await expect(
+      service.readVerificationDocument(
+        'host-verification/profile-123/document.pdf',
+        'application/pdf',
+        3,
+        '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81',
+      ),
+    ).resolves.toEqual({
+      body: Buffer.from([1, 2, 3]),
+      contentType: 'application/pdf',
+    });
+
+    await expect(
+      service.readVerificationDocument('../private/document.pdf', 'application/pdf', 3, 'hash'),
+    ).rejects.toBeInstanceOf(InternalServerErrorException);
+  });
 });

@@ -20,4 +20,12 @@ describe('RolesGuard', () => {
     const reflector = { getAllAndOverride: vi.fn().mockReturnValue([UserRole.HOST]) };
     expect(() => new RolesGuard(reflector as never).canActivate(context([UserRole.DRIVER]) as never)).toThrow(ForbiddenException);
   });
+
+  it('allows only ADMIN on administrator routes', () => {
+    const reflector = { getAllAndOverride: vi.fn().mockReturnValue([UserRole.ADMIN]) };
+    const guard = new RolesGuard(reflector as never);
+    expect(guard.canActivate(context([UserRole.ADMIN]) as never)).toBe(true);
+    expect(() => guard.canActivate(context([UserRole.HOST]) as never)).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(context([UserRole.DRIVER]) as never)).toThrow(ForbiddenException);
+  });
 });

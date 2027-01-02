@@ -10,6 +10,8 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
+    "provision:local-admin": "tsx src/scripts/provision-local-admin.ts",
+    "reset:local-host-password": "tsx src/scripts/reset-local-host-password.ts",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

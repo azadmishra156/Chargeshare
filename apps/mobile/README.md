@@ -1,6 +1,6 @@
 # ChargeShare driver app
 
-Expo SDK 58 / React Native app for EV drivers. Milestone 9.1 laid the foundation (startup, welcome, login and registration screens, session layer); Milestone 9.2 connected them to the API; the remaining driver flows are in progress. The API contract audit is in [docs/MILESTONE_9_API_CONTRACT.md](../../docs/MILESTONE_9_API_CONTRACT.md), and native auth details are in [docs/NATIVE_AUTH.md](../../docs/NATIVE_AUTH.md).
+Expo SDK 58 / React Native app for EV drivers. Milestone 9.1 established startup, welcome, login and registration; Milestone 9.2 connected authentication to the API; Milestone 9 driver workflows are implemented. The API contract audit is in [docs/MILESTONE_9_API_CONTRACT.md](../../docs/MILESTONE_9_API_CONTRACT.md), and native auth details are in [docs/NATIVE_AUTH.md](../../docs/NATIVE_AUTH.md).
 
 ## Run it
 
@@ -11,6 +11,8 @@ corepack pnpm install
 Copy-Item apps/mobile/.env.example apps/mobile/.env.development.local
 corepack pnpm dev:mobile
 ```
+
+On Windows, the workspace uses a project-root `.pnpm` virtual store and the Android config plugin places native staging files under the project-root `.c` directory. These short paths avoid Windows path-length failures in CMake and Ninja. Both directories are generated and ignored by Git. Existing installations made with a different virtual-store path may require pnpm to rebuild the dependency layout; preserve any local changes in dependencies before allowing it to do so. Native folders are generated, so rerun Expo prebuild when changing config plugins. A debug APK still loads its JavaScript from Metro.
 
 Scan the QR code with Expo Go for SDK 58, or press `a` for an Android emulator or `i` for an iOS simulator (macOS only). The welcome, login and registration screens also open without an API URL (the terminal then shows a warning), but logging in needs the API.
 
@@ -74,7 +76,7 @@ Discovery returns map coordinates rounded to 2 decimal places and a coarse dista
 
 Hosts must not put private street addresses in public charger titles. The API applies the same conservative pattern check when creating or updating a charger and rejects common numbered street/unit forms, road/street abbreviations with a number, and postal-code-like formats with a clear validation error. Descriptive titles such as “EV Charger Near City Mall” remain valid. This is a heuristic: unusual address wording or an address embedded in another public field may still disclose a location.
 
-Driver emergency offers are presented to hosts. A driver request becomes accepted when a host accepts; there is no driver offer accept/reject API. Active emergency requests cannot be restored after an app restart because no driver list endpoint exists.
+Driver emergency offers are presented to hosts. A driver request becomes accepted when a host accepts; there is no driver offer accept/reject API. The driver app restores the current request from the authenticated `GET /v1/emergency/requests/current` endpoint after navigation or app restart. Host-facing mobile screens are not part of this milestone.
 
 ### Map provider configuration
 
